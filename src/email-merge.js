@@ -8,17 +8,18 @@ export function validMailbox(email) {
 }
 
 export function emailMergeConfig(raw) {
-  const { subject, current, primary, alias } = JSON.parse(raw);
+  const { subject, current, primary, alias, revokeDuplicateConnections } = JSON.parse(raw);
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(subject ?? "") ||
       ![current, primary, alias].every(validMailbox) ||
-      current === primary || current === alias) throw Error("Invalid Custos email merge settings");
-  return { subject, current, primary, alias };
+      current === primary || current === alias ||
+      (revokeDuplicateConnections !== undefined && typeof revokeDuplicateConnections !== "boolean")) throw Error("Invalid Custos email merge settings");
+  return { subject, current, primary, alias, ...(revokeDuplicateConnections === true ? { revokeDuplicateConnections } : {}) };
 }
 
 // Called inside the code verification transaction, after proof of the new inbox.
 export function mergeVerifiedEmail(store, settings, email) {
   if (!settings) return;
-  const { subject, current, primary, alias } = emailMergeConfig(settings);
+  const { subject, current, primary, alias, revokeDuplicateConnections } = emailMergeConfig(settings);
   if (email !== primary) return;
 
   const survivor = store.row("SELECT email FROM users WHERE sub=?", subject);
@@ -29,14 +30,19 @@ export function mergeVerifiedEmail(store, settings, email) {
       formerAliases.length === aliasCount && formerAliases.every(row => row.sub === subject)) return;
 
   const occupied = store.row("SELECT sub FROM users WHERE email=?", primary);
-  if (survivor?.email !== current || (occupied && alias !== primary) || primaryAlias || formerAliases.length)
+  if (survivor?.email !== current) reject("email_merge_subject_mismatch", 409);
+  if ((occupied && alias !== primary) || primaryAlias || formerAliases.length)
     reject("email_merge_conflict", 409);
 
   const retired = store.row("SELECT sub FROM users WHERE email=?", alias);
   if (retired) {
-    if (["login_aliases", "approvals", "grants"].some(table =>
+    if (store.row("SELECT 1 FROM login_aliases WHERE sub=? LIMIT 1", retired.sub))
+      reject("email_merge_duplicate_has_aliases", 409);
+    if (!revokeDuplicateConnections && ["approvals", "grants"].some(table =>
       store.row(`SELECT 1 FROM ${table} WHERE sub=? LIMIT 1`, retired.sub)))
       reject("email_merge_conflict", 409);
+    store.sql.exec("DELETE FROM approvals WHERE sub=?", retired.sub);
+    store.sql.exec("DELETE FROM grants WHERE sub=?", retired.sub);
     store.sql.exec("DELETE FROM consents WHERE session IN (SELECT key FROM sessions WHERE sub=?)", retired.sub);
     store.sql.exec("DELETE FROM sessions WHERE sub=?", retired.sub);
     store.sql.exec("DELETE FROM users WHERE sub=?", retired.sub);

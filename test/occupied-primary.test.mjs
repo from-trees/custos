@@ -27,8 +27,10 @@ test("the explicitly selected unused duplicate can become the surviving accountâ
   db.prepare("INSERT INTO users (sub,email) VALUES (?,?),(?,?)").run(subject,current,"duplicate",primary);
   db.exec("INSERT INTO approvals VALUES ('duplicate','site','resource','email')");
   assert.throws(() => mergeVerifiedEmail(store, JSON.stringify(configuration), primary), /email_merge_conflict/);
-  db.exec("DELETE FROM approvals");
-  mergeVerifiedEmail(store, JSON.stringify(configuration), primary);
+  db.exec("INSERT INTO approvals VALUES ('10000000-0000-4000-8000-000000000001','site','resource','email')");
+  const revoke = {...configuration,revokeDuplicateConnections:true};
+  mergeVerifiedEmail(store, JSON.stringify(revoke), primary);
+  assert.deepEqual(db.prepare("SELECT sub FROM approvals").all().map(row => row.sub), [subject]);
   mergeVerifiedEmail(store, JSON.stringify(configuration), primary);
   assert.deepEqual([...db.prepare("SELECT sub,email FROM users").all().map(row => [row.sub,row.email])], [[subject,primary]]);
   assert.deepEqual([...db.prepare("SELECT sub,email FROM login_aliases").all().map(row => [row.sub,row.email])], [[subject,current]]);
