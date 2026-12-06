@@ -3,6 +3,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { emailMergeConfig } from "../../src/email-merge.js";
 import { registry } from "../../src/registry.js";
 
 export async function secretNames(account, token, request = fetch) {
@@ -48,6 +49,9 @@ export function releaseSecrets(existing, settings) {
       alg: "RS256",
       use: "sig",
     });
+  }
+  if (settings.CUSTOS_EMAIL_MERGE) {
+    secrets.EMAIL_MERGE = JSON.stringify(emailMergeConfig(settings.CUSTOS_EMAIL_MERGE));
   }
   return secrets;
 }
