@@ -21,6 +21,12 @@ Custos is the From Trees identity and OAuth provider. People sign in with an ema
 
 Use Node.js 24 and run `npm ci`, then `npm run verify`. The command builds the Worker and runs protocol tests in workerd using Miniflare, SQLite Durable Objects, synthetic signing keys, a test mailbox and a private workspace policy fixture. CI runs the same checks on pull requests.
 
+## Merge sign-in addresses into an existing account
+
+Release app changes that recognize the existing Custos subject with a changed, verified primary email before changing a live account. In the protected Custos production environment, set the optional `CUSTOS_EMAIL_MERGE` secret to JSON with `subject` (the existing Custos UUID to keep), `current` (its current email), `primary` (the unused new email), and `alias` (the additional sign-in address). Only supply mailboxes approved for that account.
+
+After the reviewed release, sign in directly to Custos with the new primary address and enter its emailed code. Custos checks the expected surviving account and applies the change in the same transaction as verification. The surviving subject, consent and grants carry forward. The previous primary and additional alias can both receive their own sign-in codes. If the additional alias had a separate Custos account with no connections or aliases, Custos removes it and revokes its sessions. A duplicate with connections or aliases, or an existing independent account on the new primary address, requires separate resolution. The same settings and a repeated verification are safe after the merge. Clear the release input after verifying the change. The aliases are persisted in the identity store.
+
 ## Production release
 
 The production issuer is `https://signin.from-trees.com`. Merging into `main` runs the Worker tests and Terraform checks for that commit. GitHub Actions serializes production releases, deploys the tagged Worker with the repository's Wrangler, and verifies the release on the owner-provisioned hostname. Cloudflare provides the custom domain's DNS and TLS certificate. The release checks both discovery documents for the deployed commit, reads the public signing keys, and opens the sign-in page.
@@ -101,9 +107,3 @@ Use an OIDC client library to check the authorization response, state, issuer, I
 The connection has its own identity after consent. Application-specific membership changes, permission management, upstream workspace identity providers and existing-account migration belong to the adopting apps. Custos v1 authenticates agents through human-approved delegation.
 
 Protocol references: [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html), [MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization), [OAuth security best current practice](https://www.rfc-editor.org/rfc/rfc9700.html).
-
-## Merge sign-in addresses into an existing account
-
-Release app changes that recognize the existing Custos subject with a changed, verified primary email before changing a live account. In the protected Custos production environment, set the optional `CUSTOS_EMAIL_MERGE` secret to JSON with `subject` (the existing Custos UUID to keep), `current` (its current email), `primary` (the unused new email), and `alias` (the additional sign-in address). Only supply mailboxes approved for that account.
-
-After the reviewed release, sign in directly to Custos with the new primary address and enter its emailed code. Custos checks the expected surviving account and applies the change in the same transaction as verification. The surviving subject, consent and grants carry forward. The previous primary and additional alias can both receive their own sign-in codes. If the additional alias had a separate Custos account with no connections or aliases, Custos removes it and revokes its sessions. A duplicate with connections or aliases, or an existing independent account on the new primary address, requires separate resolution. The same settings and a repeated verification are safe after the merge. Clear the release input after verifying the change. The aliases are persisted in the identity store.

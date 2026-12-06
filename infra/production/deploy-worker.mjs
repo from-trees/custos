@@ -36,9 +36,6 @@ export function releaseSecrets(existing, settings) {
   } else if (!existing.has("REGISTRY")) {
     secrets.REGISTRY = JSON.stringify({ clients: [], resources: [] });
   }
-  if (settings.CUSTOS_EMAIL_MERGE) {
-    secrets.EMAIL_MERGE = JSON.stringify(emailMergeConfig(settings.CUSTOS_EMAIL_MERGE));
-  }
   if (!existing.has("SIGNING_JWK")) {
     const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 3072 });
     secrets.SIGNING_JWK = JSON.stringify({
@@ -47,6 +44,9 @@ export function releaseSecrets(existing, settings) {
       alg: "RS256",
       use: "sig",
     });
+  }
+  if (settings.CUSTOS_EMAIL_MERGE) {
+    secrets.EMAIL_MERGE = JSON.stringify(emailMergeConfig(settings.CUSTOS_EMAIL_MERGE));
   }
   return secrets;
 }

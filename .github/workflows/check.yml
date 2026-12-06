@@ -64,8 +64,8 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare.outputs.token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ steps.cloudflare.outputs.account-id }}
-          CUSTOS_EMAIL_MERGE: ${{ secrets.CUSTOS_EMAIL_MERGE }}
           CUSTOS_REGISTRY: ${{ secrets.CUSTOS_REGISTRY }}
+          CUSTOS_EMAIL_MERGE: ${{ secrets.CUSTOS_EMAIL_MERGE }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
