@@ -50,6 +50,14 @@ export function releaseSecrets(existing, settings) {
       use: "sig",
     });
   }
+  if (settings.CUSTOS_FTOPS_CLIENT_SECRET_HASH) {
+    secrets.FTOPS_CLIENT_SECRET_HASH = settings.CUSTOS_FTOPS_CLIENT_SECRET_HASH;
+    registry({
+      REGISTRY: settings.CUSTOS_REGISTRY || '{"clients":[],"resources":[]}',
+      METIS_REGISTRATION: settings.CUSTOS_METIS_REGISTRATION,
+      FTOPS_CLIENT_SECRET_HASH: secrets.FTOPS_CLIENT_SECRET_HASH,
+    });
+  }
   if (settings.CUSTOS_EMAIL_MERGE) {
     secrets.EMAIL_MERGE = JSON.stringify(emailMergeConfig(settings.CUSTOS_EMAIL_MERGE));
   }

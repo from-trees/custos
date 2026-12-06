@@ -106,3 +106,20 @@ test("Métis enrollment adds scoped registrations while preserving existing apps
     assert.throws(() => releaseSecrets(names, {CUSTOS_METIS_REGISTRATION:JSON.stringify({...registration,...invalid})}));
   }
 });
+
+test("FTOPS enrolls a confidential identity client without replacing the existing registry", async () => {
+  const { registry } = await import("../src/registry.js");
+  const existing = new Set(["REGISTRY", "SIGNING_JWK"]);
+  const base = JSON.stringify({ clients: [{ id: "previous", name: "Previous", identity: true,
+    redirectUris: ["https://previous.example/callback"], resources: [] }], resources: [] });
+  const digest = "d".repeat(43);
+  const secrets = releaseSecrets(existing, { CUSTOS_FTOPS_CLIENT_SECRET_HASH: digest });
+  assert.deepEqual(secrets, { FTOPS_CLIENT_SECRET_HASH: digest });
+  const registration = registry({ REGISTRY: base, ...secrets });
+  assert.ok(registration.clients.has("previous"));
+  assert.deepEqual(registration.clients.get("ftops-web"), {
+    id: "ftops-web", name: "FTOPS", identity: true, resources: [],
+    redirectUris: ["https://ops.from-trees.com/auth/callback/custos"], secretHash: digest,
+  });
+  assert.throws(() => releaseSecrets(existing, { CUSTOS_FTOPS_CLIENT_SECRET_HASH: "invalid" }));
+});
