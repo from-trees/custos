@@ -1,0 +1,507 @@
+import { after, before, test } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { readFile } from "node:fs/promises";
+import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { createLocalJWKSet, exportJWK, generateKeyPair, jwtVerify } from "jose";
+
+const issuer = "https://custos.example";
+const resource = "https://app.example/workspaces/oak/mcp";
+const other = "https://app.example/workspaces/elm/mcp";
+const callback = "https://client.example/callback";
+const hash = (value) => createHash("sha256").update(value).digest("base64url");
+const random = () => randomBytes(32).toString("base64url");
+const agent = "https://chatgpt.com/oauth/client.json";
+const agentCallback = "https://chatgpt.com/connector_platform_oauth_redirect";
+const basic = (id, pass) =>
+  "Basic " + Buffer.from(id + ":" + pass).toString("base64");
+const rpSecret = random(),
+  inspectorSecret = random(),
+  otherSecret = random();
+const mailbox = new Map();
+let runtime;
+before(async () => {
+  const { privateKey } = await generateKeyPair("RS256", { extractable: true });
+  const key = { ...(await exportJWK(privateKey)), kid: "fixture" };
+  const registry = {
+    clients: [
+      {
+        id: "site",
+        name: "Site",
+        redirectUris: [callback],
+        identity: true,
+        secretHash: hash(rpSecret),
+        resources: [],
+      },
+      {
+        id: agent,
+        name: "MCP agent",
+        redirectUris: [agentCallback],
+        identity: false,
+        resources: [resource, other],
+      },
+    ],
+    resources: [
+      {
+        uri: resource,
+        name: "Oak workspace",
+        scopes: ["jobs:read"],
+        policyBinding: "POLICY_APP",
+        introspectionId: "oak",
+        secretHash: hash(inspectorSecret),
+      },
+      {
+        uri: other,
+        name: "Elm workspace",
+        scopes: ["jobs:read"],
+        policyBinding: "POLICY_APP",
+        introspectionId: "elm",
+        secretHash: hash(otherSecret),
+      },
+    ],
+  };
+  // The fixture advances the Worker clock without introducing a clock override in production.
+  runtime = new Miniflare(
+    convertV4MiniflareOptions({
+      modules: [
+        {
+          type: "ESModule",
+          path: "fixture.mjs",
+          contents: `
+      import worker, { Identity as Provider } from "./provider.mjs";
+      const clock = Date.now.bind(Date);
+      export class Identity extends Provider {
+        fetch(request) {
+          const offset = Number(request.headers.get("X-Fixture-Offset") || 0);
+          Date.now = () => clock() + offset*1000;
+          return super.fetch(request);
+        }
+      }
+      export default worker;`,
+        },
+        {
+          type: "ESModule",
+          path: "provider.mjs",
+          contents: await readFile("dist/index.js", "utf8"),
+        },
+      ],
+      compatibilityDate: "2026-05-01",
+      durableObjects: { IDENTITY: { className: "Identity", useSQLite: true } },
+      bindings: {
+        ISSUER: issuer,
+        REGISTRY: JSON.stringify(registry),
+        SIGNING_JWK: JSON.stringify(key),
+        EMAIL_FROM: "Custos <signin@example.test>",
+        RESEND_API_KEY: "fixture",
+      },
+      serviceBindings: {
+        POLICY_APP: async (request) => {
+          const ask = await request.json();
+          assert.equal(ask.issuer, issuer);
+          assert.ok(ask.subject);
+          assert.equal(ask.client_id, agent);
+          return Response.json({
+            allowed:
+              ask.resource === resource && ask.scopes.join(" ") === "jobs:read",
+          });
+        },
+      },
+      outboundService: async (request) => {
+        assert.equal(request.url, "https://api.resend.com/emails");
+        const mail = await request.json();
+        if (mail.to[0] === "unavailable@example.test")
+          return new Response(null, { status: 503 });
+        mailbox.set(mail.to[0], /code is (\d{6})/.exec(mail.text)[1]);
+        return Response.json({ id: "synthetic" });
+      },
+    }),
+  );
+});
+after(async () => {
+  await runtime?.dispose();
+});
+const get = (path, headers = {}) =>
+  runtime.dispatchFetch(issuer + path, { headers, redirect: "manual" });
+const post = (path, body, headers = {}) =>
+  runtime.dispatchFetch(issuer + path, {
+    method: "POST",
+    body: new URLSearchParams(body).toString(),
+    redirect: "manual",
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+      Origin: issuer,
+      ...headers,
+    },
+  });
+function field(html, name) {
+  return new RegExp('name="' + name + '" value="([^"]*)"')
+    .exec(html)?.[1]
+    ?.replaceAll("&amp;", "&");
+}
+async function start(email, to = "/") {
+  const res = await post("/login/start", { email, return_to: to });
+  assert.equal(res.status, 200);
+  const html = await res.text(),
+    code = mailbox.get(email.toLowerCase());
+  assert.ok(code);
+  assert.ok(!html.includes("code is " + code));
+  return { challenge: field(html, "challenge"), code };
+}
+async function login(email, to = "/") {
+  const res = await post("/login/verify", await start(email, to));
+  assert.equal(res.status, 303);
+  assert.equal(res.headers.get("location"), to);
+  const cookie = res.headers.get("set-cookie");
+  assert.match(
+    cookie,
+    /^__Host-custos-session=.*; Path=\/; Secure; HttpOnly; SameSite=Lax; Max-Age=604800$/,
+  );
+  return { Cookie: cookie.split(";")[0] };
+}
+function authorization(identity, extra = {}) {
+  const verifier = random();
+  const params = new URLSearchParams({
+    client_id: identity ? "site" : agent,
+    redirect_uri: identity ? callback : agentCallback,
+    response_type: "code",
+    state: random(),
+    code_challenge: hash(verifier),
+    code_challenge_method: "S256",
+    ...(identity
+      ? { scope: "openid email", nonce: random() }
+      : { scope: "jobs:read", resource }),
+    ...extra,
+  });
+  return { verifier, params, path: "/authorize?" + params };
+}
+async function consent(req, cookies, decision = "allow") {
+  const page = await get(req.path, cookies);
+  assert.equal(page.status, 200);
+  const ticket = field(await page.text(), "ticket");
+  assert.ok(ticket);
+  const response = await post("/authorize", { ticket, decision }, cookies);
+  assert.equal(response.status, 303);
+  const url = new URL(response.headers.get("location"));
+  assert.equal(url.searchParams.get("iss"), issuer);
+  assert.equal(url.searchParams.get("state"), req.params.get("state"));
+  assert.equal(url.origin + url.pathname, req.params.get("redirect_uri"));
+  return url.searchParams;
+}
+function redemption(req, code) {
+  return {
+    code,
+    grant_type: "authorization_code",
+    client_id: req.params.get("client_id"),
+    redirect_uri: req.params.get("redirect_uri"),
+    code_verifier: req.verifier,
+    ...(req.params.has("resource")
+      ? { resource: req.params.get("resource") }
+      : {}),
+  };
+}
+const inspect = (token, elm = false) =>
+  post(
+    "/introspect",
+    { token },
+    {
+      Authorization: elm
+        ? basic("elm", otherSecret)
+        : basic("oak", inspectorSecret),
+    },
+  ).then((r) => r.json());
+async function connect(cookies) {
+  const req = authorization(false),
+    code = (await consent(req, cookies)).get("code");
+  const res = await post("/token", redemption(req, code));
+  assert.equal(res.status, 200);
+  return res.json();
+}
+
+test("discovery publishes a consistent OIDC and OAuth issuer, with only public signing material", async () => {
+  const oidc = await (await get("/.well-known/openid-configuration")).json();
+  assert.deepEqual(
+    oidc,
+    await (await get("/.well-known/oauth-authorization-server")).json(),
+  );
+  assert.equal(oidc.issuer, issuer);
+  assert.equal(oidc.jwks_uri, issuer + "/jwks");
+  assert.deepEqual(oidc.code_challenge_methods_supported, ["S256"]);
+  const { keys } = await (await get("/jwks")).json();
+  assert.deepEqual(Object.keys(keys[0]).sort(), [
+    "alg",
+    "e",
+    "kid",
+    "kty",
+    "n",
+    "use",
+  ]);
+  assert.equal(
+    (await runtime.dispatchFetch("https://wrong.example/jwks")).status,
+    404,
+  );
+});
+test("emailed code is single-use, expires, and is attempt- and resend-limited", async () => {
+  const email = "limits@example.test",
+    form = await start(email);
+  assert.equal((await post("/login/start", { email })).status, 429);
+  const wrong = form.code === "000000" ? "111111" : "000000";
+  for (let i = 0; i < 5; i++)
+    assert.equal(
+      (await post("/login/verify", { ...form, code: wrong })).status,
+      401,
+    );
+  assert.equal((await post("/login/verify", form)).status, 401);
+  const old = await start("expired@example.test");
+  assert.equal(
+    (await post("/login/verify", old, { "X-Fixture-Offset": "601" })).status,
+    401,
+  );
+  const once = await start("once@example.test");
+  const raced = await Promise.all([
+    post("/login/verify", once),
+    post("/login/verify", once),
+  ]);
+  assert.deepEqual(raced.map((r) => r.status).sort(), [303, 401]);
+  assert.equal(
+    (await post("/login/start", { email: "unavailable@example.test" })).status,
+    503,
+  );
+});
+test("browser actions require same-origin posts, seven-day session is absolute, and logout revokes it", async () => {
+  const cookies = await login("person@example.test");
+  assert.match(
+    await (await get("/", { ...cookies, "X-Fixture-Offset": "604790" })).text(),
+    /Your account/,
+  );
+  assert.match(
+    await (await get("/", { ...cookies, "X-Fixture-Offset": "604801" })).text(),
+    /Send code/,
+  );
+  assert.equal(
+    (
+      await post(
+        "/logout",
+        {},
+        { ...cookies, Origin: "https://elsewhere.example" },
+      )
+    ).status,
+    403,
+  );
+  assert.match(await (await get("/", cookies)).text(), /Your account/);
+  assert.equal((await post("/logout", {}, cookies)).status, 303);
+  assert.match(await (await get("/", cookies)).text(), /Send code/);
+});
+test("an OIDC app completes login, validates RS256 ID token, nonce, audience, and verified userinfo", async () => {
+  const req = authorization(true);
+  const first = await get(req.path);
+  assert.equal(first.headers.get("Referrer-Policy"), "same-origin");
+  assert.equal(field(await first.text(), "return_to"), req.path);
+  const cookies = await login("Identity@example.test", req.path);
+  const code = (await consent(req, cookies)).get("code");
+  const form = redemption(req, code),
+    headers = { Authorization: basic("site", rpSecret) };
+  assert.equal((await post("/token", form)).status, 401);
+  assert.equal(
+    (await post("/token", { ...form, code_verifier: random() }, headers))
+      .status,
+    400,
+  );
+  const res = await post("/token", form, headers),
+    token = await res.json();
+  assert.equal(res.status, 200);
+  const jwks = createLocalJWKSet(await (await get("/jwks")).json());
+  const { payload } = await jwtVerify(token.id_token, jwks, {
+    issuer,
+    audience: "site",
+    algorithms: ["RS256"],
+  });
+  assert.equal(payload.nonce, req.params.get("nonce"));
+  assert.equal(payload.email_verified, true);
+  assert.equal(payload.email, "identity@example.test");
+  assert.ok(payload.auth_time);
+  assert.ok(payload.sub);
+  const bearer = { Authorization: "Bearer " + token.access_token };
+  assert.deepEqual(await (await get("/userinfo", bearer)).json(), {
+    sub: payload.sub,
+    email: payload.email,
+    email_verified: true,
+  });
+  assert.equal(token.refresh_token, undefined);
+  assert.deepEqual(await inspect(token.access_token), { active: false });
+  const reduced = authorization(true, { scope: "openid" });
+  const reducedForm = redemption(
+    reduced,
+    (await consent(reduced, cookies)).get("code"),
+  );
+  const minimal = await (await post("/token", reducedForm, headers)).json();
+  assert.deepEqual(
+    await (
+      await get("/userinfo", {
+        Authorization: "Bearer " + minimal.access_token,
+      })
+    ).json(),
+    { sub: payload.sub },
+  );
+  assert.equal((await post("/token", form, headers)).status, 400);
+  assert.equal((await get("/userinfo", bearer)).status, 401);
+});
+test("agent grants bind client, resource and scopes; refresh rotates and reuse revokes the family", async () => {
+  const cookies = await login("delegator@example.test"),
+    token = await connect(cookies);
+  const entry = await inspect(token.access_token);
+  assert.equal(entry.active, true);
+  assert.equal(entry.aud, resource);
+  assert.equal(entry.scope, "jobs:read");
+  assert.equal(entry.client_id, agent);
+  assert.notEqual(entry.sub, entry.delegated_by);
+  assert.ok(entry.delegated_by);
+  assert.deepEqual(await inspect(token.access_token, true), { active: false });
+  assert.deepEqual(await inspect(token.refresh_token), { active: false });
+  assert.equal(
+    (await get("/userinfo", { Authorization: "Bearer " + token.access_token }))
+      .status,
+    401,
+  );
+  const form = {
+    grant_type: "refresh_token",
+    client_id: agent,
+    refresh_token: token.refresh_token,
+  };
+  assert.equal(
+    (await post("/token", { ...form, resource: other })).status,
+    400,
+  );
+  assert.equal(
+    (await post("/token", { ...form, scope: "jobs:write" })).status,
+    400,
+  );
+  const next = await (await post("/token", form)).json();
+  assert.notEqual(next.refresh_token, token.refresh_token);
+  assert.equal((await inspect(next.access_token)).sub, entry.sub);
+  assert.equal((await post("/token", form)).status, 400);
+  assert.deepEqual(await inspect(next.access_token), { active: false });
+  assert.equal(
+    (await post("/token", { ...form, refresh_token: next.refresh_token }))
+      .status,
+    400,
+  );
+});
+test("subject and client revocation take effect at resource introspection", async () => {
+  const a = await login("owner@example.test"),
+    b = await login("other@example.test"),
+    first = await connect(a);
+  const { sub } = await inspect(first.access_token);
+  await post("/connections/revoke", { grant: sub }, b);
+  assert.equal((await inspect(first.access_token)).active, true);
+  await post("/connections/revoke", { grant: sub }, a);
+  assert.equal((await inspect(first.access_token)).active, false);
+  const second = await connect(a);
+  await post("/revoke", { client_id: agent, token: second.refresh_token });
+  assert.equal((await inspect(second.access_token)).active, false);
+});
+test("authorization restricts callbacks, scopes, resources and PKCE; consent belongs to one session", async () => {
+  const a = await login("consent@example.test"),
+    b = await login("another@example.test");
+  const req = authorization(false);
+  for (const fields of [
+    { resource: "https://unregistered.example/mcp" },
+    { scope: "jobs:write" },
+    { code_challenge_method: "plain" },
+  ]) {
+    const res = await get(authorization(false, fields).path, a);
+    assert.ok(new URL(res.headers.get("location")).searchParams.get("error"));
+  }
+  const unsafe = await get(
+    authorization(false, { redirect_uri: "https://elsewhere.example/" }).path,
+    a,
+  );
+  assert.equal(unsafe.status, 400);
+  assert.equal(unsafe.headers.get("location"), null);
+  assert.equal(
+    (await consent(authorization(false, { resource: other }), a)).get("error"),
+    "access_denied",
+  );
+  assert.equal((await consent(req, a, "deny")).get("error"), "access_denied");
+  const ticket = field(await (await get(req.path, a)).text(), "ticket");
+  assert.equal(
+    (await post("/authorize", { ticket, decision: "allow" }, b)).status,
+    400,
+  );
+  assert.equal(
+    (await post("/authorize", { ticket, decision: "allow" }, a)).status,
+    303,
+  );
+  assert.equal(
+    (await post("/authorize", { ticket, decision: "allow" }, a)).status,
+    400,
+  );
+});
+
+test("short access tokens, authorization codes and rotating agent grants keep independent absolute expirations", async () => {
+  const cookies = await login("lifetime@example.test");
+  const req = authorization(false);
+  const code = (await consent(req, cookies)).get("code");
+  assert.equal(
+    (await post("/token", redemption(req, code), { "X-Fixture-Offset": "301" }))
+      .status,
+    400,
+  );
+  const token = await connect(cookies);
+  const inspectAt = async (seconds) =>
+    (
+      await post(
+        "/introspect",
+        { token: token.access_token },
+        {
+          Authorization: basic("oak", inspectorSecret),
+          "X-Fixture-Offset": String(seconds),
+        },
+      )
+    ).json();
+  assert.equal((await inspectAt(3601)).active, false);
+  const grant = {
+    grant_type: "refresh_token",
+    client_id: agent,
+    refresh_token: token.refresh_token,
+  };
+  const last = await (
+    await post("/token", grant, { "X-Fixture-Offset": String(30 * 86400 - 20) })
+  ).json();
+  assert.ok(last.expires_in > 0 && last.expires_in <= 20);
+  assert.equal(
+    (
+      await post(
+        "/token",
+        { ...grant, refresh_token: last.refresh_token },
+        { "X-Fixture-Offset": String(30 * 86400 + 1) },
+      )
+    ).status,
+    400,
+  );
+});
+
+test("forced reauthentication resumes once and silent requests prompt no user interaction", async () => {
+  const cookies = await login("reauth@example.test");
+  const req = authorization(true, { prompt: "login" });
+  assert.equal(
+    field(await (await get(req.path, cookies)).text(), "return_to"),
+    req.path,
+  );
+  const fresh = await login("fresh@example.test", req.path);
+  assert.ok((await consent(req, fresh)).get("code"));
+  assert.equal(
+    field(await (await get(req.path, fresh)).text(), "return_to"),
+    req.path,
+  );
+  const silent = authorization(true, { prompt: "none" });
+  for (const [headers, error] of [
+    [{}, "login_required"],
+    [cookies, "consent_required"],
+  ]) {
+    const reply = await get(silent.path, headers);
+    assert.equal(
+      new URL(reply.headers.get("Location")).searchParams.get("error"),
+      error,
+    );
+  }
+});

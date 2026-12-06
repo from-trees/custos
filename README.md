@@ -1,2 +1,92 @@
-# custos
-Shared identity service for From Trees applications and AI agents.
+# Custos
+
+Custos is the From Trees identity and OAuth provider. People sign in with an emailed six-digit code. A web app can use OpenID Connect to identify a person. An MCP client can ask that person to authorize a connection to one registered resource. Custos runs as a Cloudflare Worker with SQLite-backed Durable Object storage and requires no Cloudflare Access headers or cookies.
+
+## Sign in and manage connections
+
+1. Open Custos directly or choose sign-in in a registered app.
+2. Enter your email address and the code from the email. The code lasts ten minutes and allows five attempts. You can request another after one minute.
+3. For an app or agent, review its name, requested access and resource, then choose **Allow** or **Deny**.
+4. Open the issuer's home page to review and revoke connections or sign out. Signing out ends the current browser session. Revoking a connection invalidates its access and refresh tokens.
+
+| Credential         | Lifetime                                                                    |
+| ------------------ | --------------------------------------------------------------------------- |
+| Browser session    | Seven days from verification, with no sliding renewal                       |
+| Authorization code | Five minutes, single use, bound to client, callback and S256 PKCE challenge |
+| OIDC ID token      | Up to five minutes                                                          |
+| Access token       | Up to one hour, capped by the grant expiry                                  |
+| MCP connection     | Thirty days from consent, with single-use rotating refresh tokens           |
+
+## Run the checks
+
+Use Node.js 24 and run `npm ci`, then `npm run verify`. The command builds the Worker and runs protocol tests in workerd using Miniflare, SQLite Durable Objects, synthetic signing keys, a test mailbox and a private workspace policy fixture. CI runs the same checks on pull requests.
+
+## Configure an issuer
+
+Use a dedicated HTTPS origin with no path or trailing slash. The Wrangler configuration defines the Worker and its private `IDENTITY` namespace. One object owns the issuer's accounts, sessions, consents, grants and token digests. Preserve that namespace and the issuer origin across releases. This initial single-object design serializes writes and has one object's throughput and storage limits.
+
+| Setting          | Value                                                                                                       |
+| ---------------- | ----------------------------------------------------------------------------------------------------------- |
+| `ISSUER`         | Exact public HTTPS origin used in discovery, callbacks and ID tokens                                        |
+| `EMAIL_FROM`     | Verified sender address in Resend                                                                           |
+| `RESEND_API_KEY` | Worker secret with permission to send mail from the selected sender                                         |
+| `SIGNING_JWK`    | Worker secret containing a private RS256 RSA JWK of at least 2048 bits, with a unique `kid`                 |
+| `REGISTRY`       | JSON object containing registered clients and resources. Keep the real registry in deployment configuration |
+| `POLICY_*`       | Private service binding for each registered resource's delegation policy                                    |
+
+For identity-only operation, the resource list may be empty. For a local interactive session, set the variables in an ignored `.dev.vars`, set `ISSUER=https://localhost:8787`, supply a test sender and mail key, and run `npx wrangler dev --local --local-protocol https --port 8787`. Trust the local development certificate in the browser. The normal sign-in path always delivers the code via email. The test suite intercepts mail outside the Worker.
+
+Here is a sample registry shape. Replace the hash placeholders with base64url-encoded SHA-256 digests of independent, randomly generated 32-byte secrets. Hash the exact secret string that the caller uses for HTTP Basic authentication. Omit `secretHash` on a public OAuth client.
+
+```json
+{
+  "clients": [
+    {
+      "id": "example-web",
+      "name": "Example app",
+      "identity": true,
+      "secretHash": "<web client secret digest>",
+      "redirectUris": ["https://app.example/callback"],
+      "resources": []
+    },
+    {
+      "id": "https://chatgpt.com/oauth/client.json",
+      "name": "ChatGPT",
+      "identity": false,
+      "redirectUris": ["https://chatgpt.com/connector_platform_oauth_redirect"],
+      "resources": ["https://app.example/workspaces/oak/mcp"]
+    }
+  ],
+  "resources": [
+    {
+      "uri": "https://app.example/workspaces/oak/mcp",
+      "name": "Oak workspace",
+      "scopes": ["jobs:read"],
+      "introspectionId": "oak-resource",
+      "secretHash": "<resource secret digest>",
+      "policyBinding": "POLICY_APP"
+    }
+  ]
+}
+```
+
+Registrations are explicit. Custos does not fetch client-supplied metadata documents or expose dynamic registration. The example pre-registers ChatGPT's client identifier and callback as Cabinitron does.
+
+## Integrate a web app
+
+Discover the provider at `/.well-known/openid-configuration`. Start a standard authorization-code flow with `scope=openid`, S256 PKCE, an exact registered callback, a random state and a nonce. Request `email` when the app needs the verified address. Confidential clients authenticate to the token endpoint with HTTP Basic. Public clients send their client ID and use PKCE.
+
+Use an OIDC client library to check the authorization response, state, issuer, ID token signature against the published JWKS, audience, expiry and nonce. Key accounts by the pair `(iss, sub)`. The UserInfo endpoint accepts the OIDC access token as a bearer credential and returns the same subject. An app owns its local roles, workspace membership and account-linking policy. Each app can present Custos native sign-in alongside its workspace's configured provider.
+
+## Integrate an MCP resource
+
+1. Register the MCP client's exact HTTPS redirect and the canonical resource URI with its supported scopes. Use distinct resource URIs and introspection credentials for independently authorized workspaces.
+2. On the MCP server, publish OAuth protected-resource metadata with its resource URI and Custos in `authorization_servers`. Return a bearer challenge pointing to that metadata on an unauthenticated request. Custos publishes issuer metadata at `/.well-known/oauth-authorization-server`.
+3. The client requests the resource and scopes at authorization, then exchanges the code at `/token` with the same resource, redirect and PKCE verifier.
+4. When the person allows access, Custos calls the registered resource's private service binding at `POST /custos/delegation` with JSON containing `issuer`, `subject`, `client_id`, `resource`, and `scopes` (an array). The service resolves that person and checks their authority to delegate **every** requested scope for that specific workspace. Return HTTP 200 with `{"allowed":true}` to approve or `{"allowed":false}` to deny. An unavailable policy service prevents issuance. Expose the policy handler only on the private service binding.
+5. For each API request, the resource calls `POST /introspect` with a form-encoded `token` and its own HTTP Basic credentials. Require an active token, the expected issuer and audience, and the scope required for the operation. Recheck the application's current connection and workspace restrictions. The response identifies the **agent connection** in `sub`, the consenting human in `delegated_by`, and the software client in `client_id`. Other resources receive `{"active":false}`.
+6. Refresh via `grant_type=refresh_token`. Serialize refreshes and store the new refresh token before the next refresh. Presenting a spent refresh token invalidates the entire connection. Users can revoke in Custos and clients can revoke at `/revoke`.
+
+The connection has its own identity after consent. Application-specific membership changes, permission management, upstream workspace identity providers and existing-account migration belong to the adopting apps. Custos v1 authenticates agents through human-approved delegation.
+
+Protocol references: [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html), [MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization), [OAuth security best current practice](https://www.rfc-editor.org/rfc/rfc9700.html).

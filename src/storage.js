@@ -1,0 +1,30 @@
+export function initialize(sql) {
+  sql.exec(`
+    CREATE TABLE IF NOT EXISTS users (sub TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+    CREATE TABLE IF NOT EXISTS challenges (key TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, proof TEXT NOT NULL,
+      return_to TEXT NOT NULL, issued INTEGER NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, sub TEXT NOT NULL, issued INTEGER NOT NULL, expires INTEGER NOT NULL, resume TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS consents (key TEXT PRIMARY KEY, session TEXT NOT NULL, request TEXT NOT NULL, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS grants (id TEXT PRIMARY KEY, sub TEXT NOT NULL, client TEXT NOT NULL, resource TEXT NOT NULL,
+      scope TEXT NOT NULL, redirect TEXT NOT NULL, challenge TEXT NOT NULL, nonce TEXT NOT NULL, auth_time INTEGER NOT NULL,
+      code_key TEXT UNIQUE, code_expires INTEGER NOT NULL, used INTEGER NOT NULL DEFAULT 0, expires INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS user_grants ON grants(sub);
+    CREATE TABLE IF NOT EXISTS tokens (key TEXT PRIMARY KEY, grant_id TEXT NOT NULL REFERENCES grants(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL, expires INTEGER NOT NULL, spent INTEGER NOT NULL DEFAULT 0);
+    CREATE INDEX IF NOT EXISTS grant_tokens ON tokens(grant_id);
+  `);
+}
+export function cleanup(sql, time) {
+  for (const table of [
+    "limits",
+    "challenges",
+    "sessions",
+    "consents",
+    "tokens",
+    "grants",
+  ]) {
+    sql.exec(`DELETE FROM ${table} WHERE expires <= ?`, time);
+  }
+  sql.exec("DELETE FROM grants WHERE used=0 AND code_expires <= ?", time);
+}

@@ -1,0 +1,163 @@
+import { DurableObject } from "cloudflare:workers";
+import { authorize } from "./authorize.js";
+import {
+  DAY,
+  Problem,
+  json,
+  now,
+  readForm,
+  redirect,
+  reject,
+  secured,
+  sessionKey,
+  setCookie,
+} from "./http.js";
+import { account, currentSession, start, verify } from "./login.js";
+import { metadata, signing } from "./oidc.js";
+import { registry } from "./registry.js";
+import { cleanup, initialize } from "./storage.js";
+import { exchange, introspect, revoke, userinfo } from "./tokens.js";
+
+const discovery = [
+  "/.well-known/openid-configuration",
+  "/.well-known/oauth-authorization-server",
+];
+const publicApi = new Set([
+  ...discovery,
+  "/jwks",
+  "/token",
+  "/revoke",
+  "/userinfo",
+]);
+const browserActions = new Set([
+  "/login/start",
+  "/login/verify",
+  "/logout",
+  "/connections/revoke",
+  "/authorize",
+]);
+
+export class Identity extends DurableObject {
+  constructor(ctx, env) {
+    super(ctx, env);
+    this.sql = ctx.storage.sql;
+    initialize(this.sql);
+  }
+  row(query, ...params) {
+    return this.sql.exec(query, ...params).toArray()[0];
+  }
+  transaction(fn) {
+    return this.ctx.storage.transactionSync(fn);
+  }
+  async alarm() {
+    cleanup(this.sql, now());
+    if (
+      ["limits", "challenges", "sessions", "grants"].some((table) =>
+        this.row(`SELECT 1 FROM ${table} LIMIT 1`),
+      )
+    )
+      await this.ctx.storage.setAlarm(Date.now() + DAY * 1000);
+  }
+  async fetch(request) {
+    try {
+      return await this.route(request);
+    } catch (error) {
+      if (error instanceof Problem) {
+        const headers =
+          error.message === "invalid_client"
+            ? { "WWW-Authenticate": 'Basic realm="Custos"' }
+            : {};
+        return json({ error: error.message }, error.status, headers);
+      }
+      return json({ error: "server_error" }, 500);
+    }
+  }
+  async route(request) {
+    const u = new URL(request.url),
+      p = u.pathname,
+      env = this.env,
+      reg = registry(env);
+    if (request.method === "GET") {
+      if (discovery.includes(p)) return metadata(env, reg);
+      if (p === "/jwks") return json({ keys: [signing(env).publicKey] });
+      if (p === "/userinfo") return userinfo(this, request, env, reg);
+      if (p === "/")
+        return account(this, await currentSession(this, request), reg);
+      if (p === "/authorize")
+        return authorize(this, request, env, reg, u.search.slice(1));
+    }
+    if (request.method === "POST") {
+      if (browserActions.has(p) && request.headers.get("Origin") !== env.ISSUER)
+        reject("invalid_request", 403);
+      if (p === "/userinfo") return userinfo(this, request, env, reg);
+      const form = await readForm(request);
+      if (p === "/login/start") {
+        if ((await this.ctx.storage.getAlarm()) === null)
+          await this.ctx.storage.setAlarm(Date.now() + DAY * 1000);
+        return start(this, env, request, form);
+      }
+      if (p === "/login/verify") return verify(this, form);
+      if (p === "/authorize")
+        return authorize(this, request, env, reg, form.request, form);
+      if (p === "/token") return exchange(this, request, env, reg, form);
+      if (p === "/introspect") return introspect(this, request, env, reg, form);
+      if (p === "/revoke") return revoke(this, request, reg, form);
+      if (p === "/connections/revoke") {
+        const session = await currentSession(this, request);
+        if (!session) reject("login_required", 401);
+        this.sql.exec(
+          "DELETE FROM grants WHERE id=? AND sub=?",
+          form.grant || "",
+          session.sub,
+        );
+        return redirect("/");
+      }
+      if (p === "/logout") {
+        this.sql.exec(
+          "DELETE FROM sessions WHERE key=?",
+          await sessionKey(request),
+        );
+        return redirect("/", { "Set-Cookie": setCookie("", 0) });
+      }
+    }
+    return json({ error: "not_found" }, 404);
+  }
+}
+
+export default {
+  async fetch(request, env) {
+    const url = new URL(request.url);
+    if (url.protocol !== "https:" || url.origin !== env.ISSUER)
+      return secured(json({ error: "unknown_issuer" }, 404));
+    if (url.search.length > 8192)
+      return secured(json({ error: "invalid_request" }, 414));
+    // Handle protocol errors inside the object before crossing the binding boundary.
+    const response =
+      request.method === "OPTIONS" && publicApi.has(url.pathname)
+        ? new Response(null, { status: 204 })
+        : await env.IDENTITY.getByName("provider").fetch(request);
+    const result = secured(response);
+    if (publicApi.has(url.pathname)) {
+      result.headers.set("Access-Control-Allow-Origin", "*");
+      result.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");
+      result.headers.set(
+        "Access-Control-Allow-Headers",
+        "Authorization, Content-Type",
+      );
+    }
+    const redirectOrigin = result.headers.get("X-Consent-Redirect-Origin");
+    if (redirectOrigin) {
+      result.headers.set(
+        "Content-Security-Policy",
+        result.headers
+          .get("Content-Security-Policy")
+          .replace(
+            "form-action 'self'",
+            "form-action 'self' " + redirectOrigin,
+          ),
+      );
+      result.headers.delete("X-Consent-Redirect-Origin");
+    }
+    return result;
+  },
+};
