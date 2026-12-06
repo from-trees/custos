@@ -92,10 +92,20 @@ before(async () => {
         RELEASE: { tag: "fixture-revision" },
         REGISTRY: JSON.stringify(registry),
         SIGNING_JWK: JSON.stringify(key),
-        EMAIL_FROM: "Custos <signin@example.test>",
-        RESEND_API_KEY: "fixture",
       },
       serviceBindings: {
+        SIGN_IN_MAIL: async (request) => {
+          if (request.url === "https://mail.internal/ready")
+            return new Response(null, { status: 204 });
+          assert.equal(request.url, "https://mail.internal/codes");
+          assert.equal(request.headers.has("Authorization"), false);
+          const { to, code, requestId } = await request.json();
+          assert.match(requestId, /^[A-Za-z0-9_-]{43}$/);
+          if (to === "unavailable@example.test")
+            return new Response(null, { status: 503 });
+          mailbox.set(to, code);
+          return new Response(null, { status: 204 });
+        },
         POLICY_APP: async (request) => {
           const ask = await request.json();
           assert.equal(ask.issuer, issuer);
@@ -106,14 +116,6 @@ before(async () => {
               ask.resource === resource && ask.scopes.join(" ") === "jobs:read",
           });
         },
-      },
-      outboundService: async (request) => {
-        assert.equal(request.url, "https://api.resend.com/emails");
-        const mail = await request.json();
-        if (mail.to[0] === "unavailable@example.test")
-          return new Response(null, { status: 503 });
-        mailbox.set(mail.to[0], /code is (\d{6})/.exec(mail.text)[1]);
-        return Response.json({ id: "synthetic" });
       },
     }),
   );
@@ -219,6 +221,7 @@ async function connect(cookies) {
 }
 
 test("discovery publishes a consistent OIDC and OAuth issuer, with only public signing material", async () => {
+  assert.equal((await get("/ready")).status, 204);
   const discovery = await get("/.well-known/openid-configuration");
   assert.equal(discovery.headers.get("X-Custos-Revision"), "fixture-revision");
   const oidc = await discovery.json();

@@ -78,6 +78,19 @@ export class Identity extends DurableObject {
       env = this.env,
       reg = registry(env);
     if (request.method === "GET") {
+      if (p === "/ready") {
+        try {
+          const response = await env.SIGN_IN_MAIL.fetch(
+            "https://mail.internal/ready",
+            { signal: AbortSignal.timeout(5000) },
+          );
+          if (response.status === 204)
+            return new Response(null, { status: 204 });
+        } catch {
+          /* the credential service is unavailable */
+        }
+        return new Response(null, { status: 503 });
+      }
       if (discovery.includes(p)) return metadata(env, reg);
       if (p === "/jwks") return json({ keys: [signing(env).publicKey] });
       if (p === "/userinfo") return userinfo(this, request, env, reg);

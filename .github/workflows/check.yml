@@ -74,9 +74,7 @@ jobs:
       - name: Verify current main and deploy the tagged Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
           CUSTOS_REGISTRY: ${{ secrets.CUSTOS_REGISTRY }}
-          CUSTOS_EMAIL_FROM: ${{ vars.CUSTOS_EMAIL_FROM }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"

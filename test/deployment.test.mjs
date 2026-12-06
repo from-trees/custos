@@ -8,8 +8,7 @@ import {
 import { verifyRelease } from "../infra/production/verify-release.mjs";
 
 test("first release initializes a signing identity and registry; repeat releases inherit secrets", () => {
-  assert.throws(() => releaseSecrets(new Set(), {}), /RESEND_API_KEY/);
-  const first = releaseSecrets(new Set(), { RESEND_API_KEY: "synthetic" });
+  const first = releaseSecrets(new Set(), {});
   const key = JSON.parse(first.SIGNING_JWK);
   assert.ok(key.kid);
   assert.equal(
@@ -19,9 +18,7 @@ test("first release initializes a signing identity and registry; repeat releases
   assert.deepEqual(JSON.parse(first.REGISTRY), { clients: [], resources: [] });
   const names = new Set(Object.keys(first));
   assert.deepEqual(releaseSecrets(names, {}), {});
-  assert.deepEqual(releaseSecrets(names, { RESEND_API_KEY: "replacement" }), {
-    RESEND_API_KEY: "replacement",
-  });
+  assert.deepEqual(Object.keys(first).sort(), ["REGISTRY", "SIGNING_JWK"]);
   assert.throws(() => releaseSecrets(names, { CUSTOS_REGISTRY: "{}" }));
 });
 
@@ -56,9 +53,7 @@ test("secret discovery distinguishes a new Worker from missing API access", asyn
 test("release verification checks the live revision, issuer, keys and email sign-in page", async () => {
   const issuer = "https://auth.from-trees.com",
     sha = "a".repeat(40);
-  const { SIGNING_JWK } = releaseSecrets(new Set(), {
-    RESEND_API_KEY: "synthetic",
-  });
+  const { SIGNING_JWK } = releaseSecrets(new Set(), {});
   const privateKey = JSON.parse(SIGNING_JWK);
   const pub = createPublicKey(
     createPrivateKey({ key: privateKey, format: "jwk" }),
@@ -70,6 +65,7 @@ test("release verification checks the live revision, issuer, keys and email sign
       return Response.json({
         keys: [{ ...pub, kid: privateKey.kid, alg: "RS256" }],
       });
+    if (url.pathname === "/ready") return new Response(null, { status: 204 });
     if (url.pathname === "/")
       return new Response('<form action="/login/start">');
     return Response.json(

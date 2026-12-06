@@ -27,27 +27,23 @@ The production issuer is `https://auth.from-trees.com`. Merging into `main` runs
 
 Wrangler owns the Worker, version metadata, secrets and SQLite Durable Object migrations. Terraform discovers the active `from-trees.com` zone and its account, then creates or imports the Custos custom domain. Each fresh runner recovers the existing domain from Cloudflare. An existing assignment to another Worker stops the plan before deployment.
 
-The first release needs two credentials supplied through GitHub Actions repository, organization or production-environment secrets:
+The release workflow uses the GitHub deployment credential `CLOUDFLARE_API_TOKEN` to publish the Worker and manage its domain. For mail, first release the Credentials service with the private `CustosMail` entrypoint. In its owner console, open **Connected accounts → Resend → Manage sending credential**, then save the sending key and verified sender address once. Custos sends code-delivery requests through its `SIGN_IN_MAIL` service binding. Key rotation and disconnection take effect on subsequent deliveries without redeploying Custos. The release also verifies that Credentials can open the enrolled mail credential.
 
-- `CLOUDFLARE_API_TOKEN` with access to read the zone and manage Workers scripts and custom domains in the target account.
-- `RESEND_API_KEY` for a verified sender. The default is `From Trees <sign-in@from-trees.com>`. Set the optional GitHub variable `CUSTOS_EMAIL_FROM` if the verified sender uses a different address.
-
-The release generates the initial RSA signing key, stores it as a Worker secret, and initializes an empty client and resource registry. Subsequent releases inherit the signing key and registry. They also inherit the existing mail secret when GitHub supplies no replacement. Optional `CLOUDFLARE_ACCOUNT_ID` restricts zone discovery to one account. An optional `CUSTOS_REGISTRY` GitHub secret supplies an explicit registry update during app adoption. Add the matching private policy service bindings to Wrangler when onboarding an MCP resource.
+The release generates the initial RSA signing key, stores it as a Worker secret, and initializes an empty client and resource registry. Subsequent releases inherit the signing key and registry. Optional `CLOUDFLARE_ACCOUNT_ID` restricts zone discovery to one account. An optional `CUSTOS_REGISTRY` GitHub secret supplies an explicit registry update during app adoption. Add the matching private policy service bindings to Wrangler when onboarding an MCP resource.
 
 ## Configure an issuer
 
 Use a dedicated HTTPS origin with no path or trailing slash. The Wrangler configuration defines the Worker and its private `IDENTITY` namespace. One object owns the issuer's accounts, sessions, consents, grants and token digests. Preserve that namespace and the issuer origin across releases. This initial single-object design serializes writes and has one object's throughput and storage limits.
 
-| Setting          | Value                                                                                                       |
-| ---------------- | ----------------------------------------------------------------------------------------------------------- |
-| `ISSUER`         | Exact public HTTPS origin used in discovery, callbacks and ID tokens                                        |
-| `EMAIL_FROM`     | Verified sender address in Resend                                                                           |
-| `RESEND_API_KEY` | Worker secret with permission to send mail from the selected sender                                         |
-| `SIGNING_JWK`    | Worker secret containing a private RS256 RSA JWK of at least 2048 bits, with a unique `kid`                 |
-| `REGISTRY`       | JSON object containing registered clients and resources. Keep the real registry in deployment configuration |
-| `POLICY_*`       | Private service binding for each registered resource's delegation policy                                    |
+| Setting        | Value                                                                                                       |
+| -------------- | ----------------------------------------------------------------------------------------------------------- |
+| `ISSUER`       | Exact public HTTPS origin used in discovery, callbacks and ID tokens                                        |
+| `SIGN_IN_MAIL` | Private binding to the Credentials service, entrypoint `CustosMail`                                         |
+| `SIGNING_JWK`  | Worker secret containing a private RS256 RSA JWK of at least 2048 bits, with a unique `kid`                 |
+| `REGISTRY`     | JSON object containing registered clients and resources. Keep the real registry in deployment configuration |
+| `POLICY_*`     | Private service binding for each registered resource's delegation policy                                    |
 
-For identity-only operation, the resource list may be empty. For a local interactive session, set the variables in an ignored `.dev.vars`, set `ISSUER=https://localhost:8787`, supply a test sender and mail key, and run `npx wrangler dev --local --local-protocol https --port 8787`. Trust the local development certificate in the browser. The normal sign-in path always delivers the code via email. The test suite intercepts mail outside the Worker.
+For identity-only operation, the resource list may be empty. For a local interactive session, set the variables in an ignored `.dev.vars`, set `ISSUER=https://localhost:8787`, run a local Credentials Worker with a test credential and verified sender, and run `npx wrangler dev --local --local-protocol https --port 8787`. Trust the local development certificate in the browser. The normal sign-in path always delivers the code via email. The test suite intercepts mail outside the Worker.
 
 Here is a sample registry shape. Replace the hash placeholders with base64url-encoded SHA-256 digests of independent, randomly generated 32-byte secrets. Hash the exact secret string that the caller uses for HTTP Basic authentication. Omit `secretHash` on a public OAuth client.
 

@@ -4,12 +4,12 @@ import { createPublicKey } from "node:crypto";
 
 const issuer = "https://auth.from-trees.com";
 export async function verifyRelease(sha, request = fetch) {
-  const read = async (path) => {
+  const read = async (path, status = 200) => {
     const response = await request(issuer + path, {
       redirect: "error",
       signal: AbortSignal.timeout(12000),
     });
-    assert.equal(response.status, 200);
+    assert.equal(response.status, status);
     return response;
   };
   for (const path of [
@@ -34,6 +34,7 @@ export async function verifyRelease(sha, request = fetch) {
     assert.ok(key.kid && key.alg === "RS256" && !Object.hasOwn(key, "d"));
     createPublicKey({ key, format: "jwk" });
   }
+  await read("/ready", 204);
   assert.match(await (await read("/")).text(), /action="\/login\/start"/);
 }
 

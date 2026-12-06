@@ -29,9 +29,6 @@ export async function secretNames(account, token, request = fetch) {
 
 export function releaseSecrets(existing, settings) {
   const secrets = {};
-  if (settings.RESEND_API_KEY) secrets.RESEND_API_KEY = settings.RESEND_API_KEY;
-  else if (!existing.has("RESEND_API_KEY"))
-    throw Error("First deployment requires the RESEND_API_KEY GitHub secret.");
   if (settings.CUSTOS_REGISTRY) {
     registry({ REGISTRY: settings.CUSTOS_REGISTRY });
     secrets.REGISTRY = settings.CUSTOS_REGISTRY;
@@ -71,8 +68,6 @@ if (import.meta.main) {
   const dir = await mkdtemp(join(tmpdir(), "custos-release-"));
   try {
     const args = ["deploy", "--tag", sha];
-    if (process.env.CUSTOS_EMAIL_FROM)
-      args.push("--var", "EMAIL_FROM:" + process.env.CUSTOS_EMAIL_FROM);
     if (Object.keys(secrets).length) {
       const file = join(dir, "worker-secrets.json");
       await writeFile(file, JSON.stringify(secrets), { mode: 0o600 });

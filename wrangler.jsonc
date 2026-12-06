@@ -7,10 +7,16 @@
   "preview_urls": false,
   "vars": {
     "ISSUER": "https://auth.from-trees.com",
-    "EMAIL_FROM": "From Trees <sign-in@from-trees.com>",
   },
+  "services": [
+    {
+      "binding": "SIGN_IN_MAIL",
+      "service": "credential-broker",
+      "entrypoint": "CustosMail",
+    },
+  ],
   "version_metadata": { "binding": "RELEASE" },
-  "secrets": { "required": ["SIGNING_JWK", "REGISTRY", "RESEND_API_KEY"] },
+  "secrets": { "required": ["SIGNING_JWK", "REGISTRY"] },
   "observability": { "enabled": false },
   "durable_objects": {
     "bindings": [{ "name": "IDENTITY", "class_name": "Identity" }],
