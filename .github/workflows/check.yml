@@ -1,7 +1,11 @@
 name: Provider checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -13,3 +17,59 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run verify
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.16.0
+          terraform_wrapper: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: terraform -chdir=infra/production fmt -check -recursive
+      - run: terraform -chdir=infra/production init -input=false -lockfile=readonly
+      - run: terraform -chdir=infra/production validate
+      - run: node infra/production/test-plans.mjs
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [verify, terraform]
+    permissions:
+      contents: read
+      id-token: write
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: custos-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: 24
+          cache: npm
+      - run: npm ci
+      - name: Confirm this revision is still current
+        run: test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+      - name: Acquire the Custos deployment token
+        id: cloudflare
+        uses: from-trees/credential-broker/actions/cloudflare-deployment@7a3f7b098b759266278e52d0887068efeef85f08
+      - name: Verify current main and deploy the tagged Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare.outputs.token }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ steps.cloudflare.outputs.account-id }}
+          CUSTOS_REGISTRY: ${{ secrets.CUSTOS_REGISTRY }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          node infra/production/deploy-worker.mjs
+      - name: Verify the public issuer at this revision
+        run: |
+          node infra/production/verify-release.mjs
+          echo "Verified https://signin.from-trees.com at \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"

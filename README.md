@@ -21,20 +21,31 @@ Custos is the From Trees identity and OAuth provider. People sign in with an ema
 
 Use Node.js 24 and run `npm ci`, then `npm run verify`. The command builds the Worker and runs protocol tests in workerd using Miniflare, SQLite Durable Objects, synthetic signing keys, a test mailbox and a private workspace policy fixture. CI runs the same checks on pull requests.
 
+## Production release
+
+The production issuer is `https://signin.from-trees.com`. Merging into `main` runs the Worker tests and Terraform checks for that commit. GitHub Actions serializes production releases, deploys the tagged Worker with the repository's Wrangler, and verifies the release on the owner-provisioned hostname. Cloudflare provides the custom domain's DNS and TLS certificate. The release checks both discovery documents for the deployed commit, reads the public signing keys, and opens the sign-in page.
+
+Wrangler owns the Worker, version metadata, secrets and SQLite Durable Object migrations. Terraform discovers the active `from-trees.com` zone and its account, then creates or imports the Custos custom domain. The account owner applies this Terraform configuration during bootstrap or domain changes. A fresh Terraform plan adopts an existing Custos attachment and rejects a hostname assigned to another Worker. CI validates the domain configuration with synthetic plans.
+
+Release Credentials first. In its owner console, open **Connected accounts → GitHub deployments** and enroll the Cloudflare provisioning credential once for the account. Authorize `from-trees/custos` and its `.github/workflows/check.yml` production workflow using the repository and owner IDs and the Editor role scoped to the existing Custos Worker. The release job exchanges its GitHub identity for a 30-minute token, uses the returned account for Wrangler, and revokes the token during job cleanup. Other repositories can enroll their own workflow and permissions using the same action. [Credentials enrollment and first-deployment permissions](https://github.com/from-trees/credential-broker/blob/main/docs/github-deployments.md)
+
+For mail, release Credentials with the private `CustosMail` entrypoint. In its owner console, open **Connected accounts → Resend → Manage sending credential**, then save the sending key and verified sender address once. Custos sends code-delivery requests through its `SIGN_IN_MAIL` service binding. Key rotation and disconnection take effect on subsequent deliveries without redeploying Custos. The release also verifies that Credentials can open the enrolled mail credential.
+
+The release generates the initial RSA signing key, stores it as a Worker secret, and initializes an empty client and resource registry. Subsequent releases inherit the signing key and registry. An optional `CUSTOS_REGISTRY` GitHub secret supplies an explicit registry update during app adoption. Add the matching private policy service bindings to Wrangler when onboarding an MCP resource.
+
 ## Configure an issuer
 
 Use a dedicated HTTPS origin with no path or trailing slash. The Wrangler configuration defines the Worker and its private `IDENTITY` namespace. One object owns the issuer's accounts, sessions, consents, grants and token digests. Preserve that namespace and the issuer origin across releases. This initial single-object design serializes writes and has one object's throughput and storage limits.
 
-| Setting          | Value                                                                                                       |
-| ---------------- | ----------------------------------------------------------------------------------------------------------- |
-| `ISSUER`         | Exact public HTTPS origin used in discovery, callbacks and ID tokens                                        |
-| `EMAIL_FROM`     | Verified sender address in Resend                                                                           |
-| `RESEND_API_KEY` | Worker secret with permission to send mail from the selected sender                                         |
-| `SIGNING_JWK`    | Worker secret containing a private RS256 RSA JWK of at least 2048 bits, with a unique `kid`                 |
-| `REGISTRY`       | JSON object containing registered clients and resources. Keep the real registry in deployment configuration |
-| `POLICY_*`       | Private service binding for each registered resource's delegation policy                                    |
+| Setting        | Value                                                                                                       |
+| -------------- | ----------------------------------------------------------------------------------------------------------- |
+| `ISSUER`       | Exact public HTTPS origin used in discovery, callbacks and ID tokens                                        |
+| `SIGN_IN_MAIL` | Private binding to the Credentials service, entrypoint `CustosMail`                                         |
+| `SIGNING_JWK`  | Worker secret containing a private RS256 RSA JWK of at least 2048 bits, with a unique `kid`                 |
+| `REGISTRY`     | JSON object containing registered clients and resources. Keep the real registry in deployment configuration |
+| `POLICY_*`     | Private service binding for each registered resource's delegation policy                                    |
 
-For identity-only operation, the resource list may be empty. For a local interactive session, set the variables in an ignored `.dev.vars`, set `ISSUER=https://localhost:8787`, supply a test sender and mail key, and run `npx wrangler dev --local --local-protocol https --port 8787`. Trust the local development certificate in the browser. The normal sign-in path always delivers the code via email. The test suite intercepts mail outside the Worker.
+For identity-only operation, the resource list may be empty. For a local interactive session, set the variables in an ignored `.dev.vars`, set `ISSUER=https://localhost:8787`, run a local Credentials Worker with a test credential and verified sender, and run `npx wrangler dev --local --local-protocol https --port 8787`. Trust the local development certificate in the browser. The normal sign-in path always delivers the code via email. The test suite intercepts mail outside the Worker.
 
 Here is a sample registry shape. Replace the hash placeholders with base64url-encoded SHA-256 digests of independent, randomly generated 32-byte secrets. Hash the exact secret string that the caller uses for HTTP Basic authentication. Omit `secretHash` on a public OAuth client.
 

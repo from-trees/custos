@@ -72,8 +72,7 @@ export async function start(store, env, request, form) {
     /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
   if (email.length > 254 || email.indexOf("@") > 64 || !mailbox.test(email))
     return loginForm(to, "Enter a valid email address.", 400);
-  if (!env.RESEND_API_KEY || !env.EMAIL_FROM)
-    reject("temporarily_unavailable", 503);
+  if (!env.SIGN_IN_MAIL) reject("temporarily_unavailable", 503);
   const time = now(),
     challenge = secret(),
     code = emailCode();
@@ -99,22 +98,16 @@ export async function start(store, env, request, form) {
   );
   let delivered = false;
   try {
-    const response = await fetch("https://api.resend.com/emails", {
-      method: "POST",
-      headers: {
-        Authorization: "Bearer " + env.RESEND_API_KEY,
-        "Content-Type": "application/json",
-        "Idempotency-Key": key,
+    const response = await env.SIGN_IN_MAIL.fetch(
+      "https://mail.internal/codes",
+      {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ to: email, code, requestId: key }),
+        signal: AbortSignal.timeout(12000),
       },
-      body: JSON.stringify({
-        from: env.EMAIL_FROM,
-        to: [email],
-        subject: "Your From Trees sign-in code",
-        text: `Your Custos sign-in code is ${code}. It expires in 10 minutes. If you did not request this code, you can ignore this email.`,
-      }),
-      signal: AbortSignal.timeout(10000),
-    });
-    delivered = response.ok;
+    );
+    delivered = response.status === 204;
   } catch {
     /* return a retryable message without logging email or provider details */
   }
