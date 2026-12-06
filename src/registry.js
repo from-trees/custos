@@ -55,6 +55,18 @@ export function registry(env) {
       secretHash: env.FTOPS_CLIENT_SECRET_HASH,
     });
   }
+  if (env.CABINITRON_CLIENT_SECRET_HASH) {
+    if (!/^[\w-]{43}$/.test(env.CABINITRON_CLIENT_SECRET_HASH))
+      throw Error("Invalid Cabinitron client registration");
+    config.clients.push({
+      id: "cabinitron-web",
+      name: "Cabinitron",
+      identity: true,
+      redirectUris: ["https://cabinitron.com/api/auth/oidc/callback"],
+      resources: [],
+      secretHash: env.CABINITRON_CLIENT_SECRET_HASH,
+    });
+  }
   const clients = indexed(config.clients, "id");
   const resources = indexed(config.resources, "uri");
   const inspectors = indexed(config.resources, "introspectionId");

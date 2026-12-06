@@ -123,3 +123,20 @@ test("FTOPS enrolls a confidential identity client without replacing the existin
   });
   assert.throws(() => releaseSecrets(existing, { CUSTOS_FTOPS_CLIENT_SECRET_HASH: "invalid" }));
 });
+
+test("Cabinitron and FTOPS can be enrolled without replacing one another", async () => {
+  const { registry } = await import("../src/registry.js");
+  const existing = new Set(["REGISTRY", "SIGNING_JWK"]);
+  const base = '{"clients":[],"resources":[]}';
+  const secrets = releaseSecrets(existing, {
+    CUSTOS_FTOPS_CLIENT_SECRET_HASH: "f".repeat(43),
+    CUSTOS_CABINITRON_CLIENT_SECRET_HASH: "c".repeat(43),
+  });
+  const { clients } = registry({ REGISTRY: base, ...secrets });
+  assert.ok(clients.has("ftops-web"));
+  assert.deepEqual(clients.get("cabinitron-web"), {
+    id: "cabinitron-web", name: "Cabinitron", identity: true, resources: [],
+    redirectUris: ["https://cabinitron.com/api/auth/oidc/callback"], secretHash: "c".repeat(43),
+  });
+  assert.throws(() => releaseSecrets(existing, { CUSTOS_CABINITRON_CLIENT_SECRET_HASH: "invalid" }));
+});

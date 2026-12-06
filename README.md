@@ -117,3 +117,7 @@ Set the Custos production environment variable `CUSTOS_METIS_REGISTRATION` to JS
 ## Enroll FTOPS
 
 Set the Custos production environment variable `CUSTOS_FTOPS_CLIENT_SECRET_HASH` to the base64url-encoded SHA-256 digest of the exact private FTOPS web client secret string. The release appends the confidential `ftops-web` identity client with callback `https://ops.from-trees.com/auth/callback/custos`. Existing clients and MCP resources carry forward. Store the raw credential and identity mappings in protected FTOPS Worker configuration. [FTOPS workspace sign-in](https://github.com/noahpeters/ftops/blob/main/docs/workspace-sign-in.md)
+
+## Enroll Cabinitron
+
+Set the Custos release variable `CUSTOS_CABINITRON_CLIENT_SECRET_HASH` to the base64url-encoded SHA-256 digest of the private Cabinitron web client secret. The release adds the confidential `cabinitron-web` identity client for the exact callback `https://cabinitron.com/api/auth/oidc/callback`. Store the original secret in Cabinitron's protected `CUSTOS_CLIENT_SECRET` binding.
