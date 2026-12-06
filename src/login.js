@@ -22,7 +22,8 @@ export async function currentSession(store, request) {
   );
 }
 export function loginForm(returnTo = "/", message = "", status = 200, hint = "") {
-  const email = validMailbox(hint) ? hint : "";
+  const normalized = hint.trim().toLowerCase();
+  const email = validMailbox(normalized) ? normalized : "";
   return page(
     "Sign in",
     `<p>Enter your email to receive a six-digit sign-in code.</p>
