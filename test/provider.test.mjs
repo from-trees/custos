@@ -19,6 +19,7 @@ const rpSecret = random(),
   inspectorSecret = random(),
   otherSecret = random();
 const mailbox = new Map();
+let workspaceAllows = true;
 let runtime;
 before(async () => {
   const { privateKey } = await generateKeyPair("RS256", { extractable: true });
@@ -31,6 +32,14 @@ before(async () => {
         redirectUris: [callback],
         identity: true,
         secretHash: hash(rpSecret),
+        resources: [],
+      },
+      {
+        id: "second-site",
+        name: "Second site",
+        redirectUris: ["https://second.example/callback"],
+        identity: true,
+        secretHash: hash(random()),
         resources: [],
       },
       {
@@ -113,7 +122,9 @@ before(async () => {
           assert.equal(ask.client_id, agent);
           return Response.json({
             allowed:
-              ask.resource === resource && ask.scopes.join(" ") === "jobs:read",
+              workspaceAllows &&
+              ask.resource === resource &&
+              ask.scopes.join(" ") === "jobs:read",
           });
         },
       },
@@ -212,9 +223,20 @@ const inspect = (token, elm = false) =>
         : basic("oak", inspectorSecret),
     },
   ).then((r) => r.json());
-async function connect(cookies) {
+async function remembered(req, cookies) {
+  const response = await get(req.path, cookies);
+  assert.equal(response.status, 303);
+  const location = new URL(response.headers.get("location"));
+  assert.equal(
+    location.origin + location.pathname,
+    req.params.get("redirect_uri"),
+  );
+  assert.equal(location.searchParams.get("state"), req.params.get("state"));
+  return location.searchParams;
+}
+async function connect(cookies, authorize = consent) {
   const req = authorization(false),
-    code = (await consent(req, cookies)).get("code");
+    code = (await authorize(req, cookies)).get("code");
   const res = await post("/token", redemption(req, code));
   assert.equal(res.status, 200);
   return res.json();
@@ -337,7 +359,7 @@ test("an OIDC app completes login, validates RS256 ID token, nonce, audience, an
   const reduced = authorization(true, { scope: "openid" });
   const reducedForm = redemption(
     reduced,
-    (await consent(reduced, cookies)).get("code"),
+    (await remembered(reduced, cookies)).get("code"),
   );
   const minimal = await (await post("/token", reducedForm, headers)).json();
   assert.deepEqual(
@@ -452,7 +474,7 @@ test("short access tokens, authorization codes and rotating agent grants keep in
       .status,
     400,
   );
-  const token = await connect(cookies);
+  const token = await connect(cookies, remembered);
   const inspectAt = async (seconds) =>
     (
       await post(
@@ -510,4 +532,128 @@ test("forced reauthentication resumes once and silent requests prompt no user in
       error,
     );
   }
+});
+
+test("approval survives sessions, is limited to the app and scopes, and can be withdrawn", async () => {
+  const email = "remember@example.test";
+  const cookies = await login(email);
+  const minimal = authorization(true, { scope: "openid" });
+  await consent(minimal, cookies);
+  const separateClient = authorization(true, {
+    client_id: "second-site",
+    redirect_uri: "https://second.example/callback",
+    scope: "openid",
+    prompt: "none",
+  });
+  assert.equal(
+    (await remembered(separateClient, cookies)).get("error"),
+    "consent_required",
+  );
+  const expanded = authorization(true);
+  assert.equal(
+    (await consent(expanded, cookies, "deny")).get("error"),
+    "access_denied",
+  );
+  assert.equal(
+    (await remembered(authorization(true, { prompt: "none" }), cookies)).get(
+      "error",
+    ),
+    "consent_required",
+  );
+  await consent(expanded, cookies);
+  await post("/logout", {}, cookies);
+  const req = authorization(true, { scope: "email openid" });
+  const started = await post(
+    "/login/start",
+    { email, return_to: req.path },
+    { "X-Fixture-Offset": "604801" },
+  );
+  assert.equal(started.status, 200);
+  assert.ok(
+    started.headers
+      .get("Content-Security-Policy")
+      .includes("form-action 'self' " + new URL(callback).origin),
+  );
+  const resumed = await post(
+    "/login/verify",
+    {
+      challenge: field(await started.text(), "challenge"),
+      code: mailbox.get(email),
+    },
+    { "X-Fixture-Offset": "604801" },
+  );
+  assert.equal(resumed.headers.get("Location"), req.path);
+  const session = {
+    Cookie: resumed.headers.get("Set-Cookie").split(";")[0],
+    "X-Fixture-Offset": "604801",
+  };
+  assert.ok((await remembered(req, session)).get("code"));
+  assert.ok(
+    (await remembered(authorization(true, { prompt: "none" }), session)).get(
+      "code",
+    ),
+  );
+  assert.ok(
+    field(
+      await (
+        await get(authorization(true, { prompt: "consent" }).path, session)
+      ).text(),
+      "ticket",
+    ),
+  );
+  const connections = await (await get("/", session)).text();
+  assert.equal(connections.match(/>Revoke access</g).length, 1);
+  await post(
+    "/connections/revoke",
+    { client: "site", resource: issuer + "/userinfo" },
+    session,
+  );
+  assert.equal(
+    (await remembered(authorization(true, { prompt: "none" }), session)).get(
+      "error",
+    ),
+    "consent_required",
+  );
+  assert.ok(field(await (await get(req.path, session)).text(), "ticket"));
+});
+
+test("remembered delegation rechecks workspace policy and account revocation covers every token family", async () => {
+  const cookies = await login("returning-agent@example.test");
+  const first = await connect(cookies);
+  const second = await connect(cookies, remembered);
+  const isolated = authorization(false, { resource: other, prompt: "none" });
+  assert.equal(
+    (await remembered(isolated, cookies)).get("error"),
+    "consent_required",
+  );
+  const otherApp = authorization(true, { prompt: "none" });
+  assert.equal(
+    (await remembered(otherApp, cookies)).get("error"),
+    "consent_required",
+  );
+  const otherUser = await login("different-delegator@example.test");
+  assert.equal(
+    (await remembered(authorization(false, { prompt: "none" }), otherUser)).get(
+      "error",
+    ),
+    "consent_required",
+  );
+  workspaceAllows = false;
+  try {
+    assert.equal(
+      (await remembered(authorization(false), cookies)).get("error"),
+      "access_denied",
+    );
+  } finally {
+    workspaceAllows = true;
+  }
+  await post("/connections/revoke", { client: agent, resource }, cookies);
+  assert.deepEqual(await inspect(first.access_token), { active: false });
+  assert.deepEqual(await inspect(second.access_token), { active: false });
+  assert.ok(
+    field(
+      await (await get(authorization(false).path, cookies)).text(),
+      "ticket",
+    ),
+  );
 });

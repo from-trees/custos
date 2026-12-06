@@ -41,7 +41,7 @@ export class Identity extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
     this.sql = ctx.storage.sql;
-    initialize(this.sql);
+    this.transaction(() => initialize(this.sql));
   }
   row(query, ...params) {
     return this.sql.exec(query, ...params).toArray()[0];
@@ -107,9 +107,9 @@ export class Identity extends DurableObject {
       if (p === "/login/start") {
         if ((await this.ctx.storage.getAlarm()) === null)
           await this.ctx.storage.setAlarm(Date.now() + DAY * 1000);
-        return start(this, env, request, form);
+        return start(this, env, request, form, reg);
       }
-      if (p === "/login/verify") return verify(this, form);
+      if (p === "/login/verify") return verify(this, form, reg);
       if (p === "/authorize")
         return authorize(this, request, env, reg, form.request, form);
       if (p === "/token") return exchange(this, request, env, reg, form);
@@ -118,11 +118,27 @@ export class Identity extends DurableObject {
       if (p === "/connections/revoke") {
         const session = await currentSession(this, request);
         if (!session) reject("login_required", 401);
-        this.sql.exec(
-          "DELETE FROM grants WHERE id=? AND sub=?",
-          form.grant || "",
-          session.sub,
-        );
+        // Accept forms from account pages opened before the consent-store upgrade.
+        const target = form.grant
+          ? this.row(
+              "SELECT client,resource FROM grants WHERE sub=? AND id=?",
+              session.sub,
+              form.grant,
+            )
+          : form;
+        if (target?.client && target.resource) {
+          this.transaction(() => {
+            const args = [session.sub, target.client, target.resource];
+            this.sql.exec(
+              "DELETE FROM approvals WHERE sub=? AND client=? AND resource=?",
+              ...args,
+            );
+            this.sql.exec(
+              "DELETE FROM grants WHERE sub=? AND client=? AND resource=?",
+              ...args,
+            );
+          });
+        }
         return redirect("/");
       }
       if (p === "/logout") {

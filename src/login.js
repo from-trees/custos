@@ -31,8 +31,8 @@ export function loginForm(returnTo = "/", message = "", status = 200) {
     status,
   );
 }
-function verifyForm(key, message = "", status = 200, returnTo = "/") {
-  return page(
+function verifyForm(reg, key, message = "", status = 200, returnTo = "/") {
+  const response = page(
     "Check your email",
     `<p>Enter the six-digit code within 10 minutes.</p>
     ${message ? "<p role=alert>" + escape(message) + "</p>" : ""}
@@ -41,6 +41,12 @@ function verifyForm(key, message = "", status = 200, returnTo = "/") {
     <button>Sign in</button></form><a href="${escape(returnTo)}">Request another code</a>`,
     status,
   );
+  // A remembered approval can redirect straight from code verification to the app.
+  const params = new URL(returnTo, "https://custos.invalid").searchParams;
+  const callback = params.get("redirect_uri");
+  if (reg.clients.get(params.get("client_id"))?.redirectUris.includes(callback))
+    response.headers.set("X-Consent-Redirect-Origin", new URL(callback).origin);
+  return response;
 }
 function limited(store, key, max, duration, time) {
   return !store.row(
@@ -56,7 +62,7 @@ function limited(store, key, max, duration, time) {
     max,
   );
 }
-export async function start(store, env, request, form) {
+export async function start(store, env, request, form, reg) {
   const email = (form.email || "").trim().toLowerCase();
   const to = form.return_to ?? "/";
   // Only a same-origin authorization request may be resumed after verification.
@@ -119,9 +125,9 @@ export async function start(store, env, request, form) {
       503,
     );
   }
-  return verifyForm(challenge, "", 200, to);
+  return verifyForm(reg, challenge, "", 200, to);
 }
-export async function verify(store, form) {
+export async function verify(store, form, reg) {
   if (
     !/^[\w-]{43}$/.test(form.challenge ?? "") ||
     !/^\d{6}$/.test(form.code ?? "")
@@ -159,6 +165,7 @@ export async function verify(store, form) {
   });
   if (!to)
     return verifyForm(
+      reg,
       form.challenge,
       "This code is incorrect, expired, or already used.",
       401,
@@ -169,20 +176,20 @@ export async function verify(store, form) {
 }
 export function account(store, session, reg) {
   if (!session) return loginForm();
-  const grants = store.sql
+  const approvals = store.sql
     .exec(
-      "SELECT id,client,resource,scope FROM grants WHERE sub=? AND used=1 AND expires>? ORDER BY rowid DESC",
+      `SELECT client,resource,group_concat(scope,' ') AS scope FROM approvals
+     WHERE sub=? GROUP BY client,resource ORDER BY client,resource`,
       session.sub,
-      now(),
     )
     .toArray();
-  const rows = grants
+  const rows = approvals
     .map(
-      (
-        g,
-      ) => `<section><strong>${escape(reg.clients.get(g.client)?.name ?? g.client)}</strong>
+      (g) =>
+        `<section><strong>${escape(reg.clients.get(g.client)?.name ?? g.client)}</strong>
     <p>${escape(reg.resources.get(g.resource)?.name ?? "Custos identity")} · ${escape(g.scope)}</p>
-    <form method="post" action="/connections/revoke">${hidden("grant", g.id)}<button class="secondary">Revoke access</button></form></section>`,
+    <form method="post" action="/connections/revoke">${hidden("client", g.client)}${hidden("resource", g.resource)}
+    <button class="secondary">Revoke access</button></form></section>`,
     )
     .join("");
   return page(
