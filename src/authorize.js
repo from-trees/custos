@@ -98,7 +98,7 @@ export async function authorize(store, request, env, reg, raw, decision) {
   if (!session || reauthenticate) {
     return params.prompt === "none"
       ? reply({ error: "login_required" })
-      : loginForm(returnTo);
+      : loginForm(returnTo, "", 200, params.login_hint);
   }
   const target = [session.sub, client.id, auth.resource];
   const scopes = auth.scope.split(" ");

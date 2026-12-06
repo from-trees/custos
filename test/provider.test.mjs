@@ -714,3 +714,12 @@ test("verifying the new primary preserves the subject and consent, and retires t
     assert.deepEqual(await (await info(value)).json(), {sub:merge.subject, email:merge.primary, email_verified:true});
   }
 });
+
+test("an authorization request can prefill the email without verifying it", async () => {
+  const form = await get(authorization(true, { login_hint: "hint@example.test" }).path);
+  assert.equal(form.status, 200);
+  assert.match(await form.text(), /value="hint@example\.test"/);
+  assert.equal(mailbox.has("hint@example.test"), false);
+  const invalid = await get(authorization(true, { login_hint: 'invalid" onclick="x' }).path);
+  assert.doesNotMatch(await invalid.text(), /onclick=/);
+});

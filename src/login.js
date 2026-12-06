@@ -21,13 +21,14 @@ export async function currentSession(store, request) {
     now(),
   );
 }
-export function loginForm(returnTo = "/", message = "", status = 200) {
+export function loginForm(returnTo = "/", message = "", status = 200, hint = "") {
+  const email = validMailbox(hint) ? hint : "";
   return page(
     "Sign in",
     `<p>Enter your email to receive a six-digit sign-in code.</p>
     ${message ? "<p role=alert>" + escape(message) + "</p>" : ""}
     <form method="post" action="/login/start">${hidden("return_to", returnTo)}
-    <label>Email address<input name="email" type="email" autocomplete="email" required></label>
+    <label>Email address<input name="email" type="email" autocomplete="email" value="${escape(email)}" required></label>
     <button>Send code</button></form>`,
     status,
   );
