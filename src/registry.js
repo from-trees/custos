@@ -21,6 +21,28 @@ function indexed(rows, key) {
 }
 export function registry(env) {
   const config = JSON.parse(env.REGISTRY);
+  // Enroll Métis independently of the existing private registry.
+  if (env.METIS_REGISTRATION) {
+    const registration = JSON.parse(env.METIS_REGISTRATION);
+    const resource = "https://metis-mcp.from-trees.com/mcp";
+    if (!/^[\w-]{43}$/.test(registration.webHash ?? "") ||
+        !/^[\w-]{43}$/.test(registration.inspectorHash ?? "") ||
+        registration.webHash === registration.inspectorHash ||
+        !Array.isArray(registration.chatgptRedirectUris) || !registration.chatgptRedirectUris.length ||
+        registration.chatgptRedirectUris.some(uri => new URL(uri).origin !== "https://chatgpt.com" ||
+          uri.includes("*") || new URL(uri).search ||
+          !/^\/(?:connector_platform_oauth_redirect|connector\/oauth\/[a-zA-Z0-9_-]+(?:\/callback)?)$/.test(new URL(uri).pathname))) {
+      throw Error("Invalid Métis registration");
+    }
+    config.clients.push(
+      { id: "metis-web", name: "Métis", identity: true,
+        redirectUris: ["https://metis.from-trees.com/auth/callback"], resources: [], secretHash: registration.webHash },
+      { id: "metis-chatgpt", name: "ChatGPT for Métis", identity: false,
+        redirectUris: registration.chatgptRedirectUris, resources: [resource] },
+    );
+    config.resources.push({ uri: resource, name: "Métis", scopes: ["metis:operate"], policyBinding: "POLICY_METIS",
+      introspectionId: "metis-mcp", secretHash: registration.inspectorHash });
+  }
   const clients = indexed(config.clients, "id");
   const resources = indexed(config.resources, "uri");
   const inspectors = indexed(config.resources, "introspectionId");
