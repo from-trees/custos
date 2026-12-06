@@ -113,3 +113,7 @@ Protocol references: [OpenID Connect Core](https://openid.net/specs/openid-conne
 The Métis web client is `metis-web`. ChatGPT uses the separately registered public client `metis-chatgpt` and can request `metis:operate` for `https://metis-mcp.from-trees.com/mcp`. Custos checks authority with the private `POLICY_METIS` service binding. The binding carries the `custosDelegation` property that selects the policy handler in the Métis UI Worker.
 
 Set the Custos production environment variable `CUSTOS_METIS_REGISTRATION` to JSON with `webHash`, `inspectorHash`, and `chatgptRedirectUris`. The two hashes are base64url-encoded SHA-256 digests of the distinct client and introspection secrets. Register the exact HTTPS callback supplied by the Métis ChatGPT connector. The release adds these registrations alongside the existing private registry. Raw client credentials belong in protected runtime storage. See the [Métis enrollment and cutover guide](https://github.com/noahpeters/metis/blob/main/docs/custos.md).
+
+## Enroll FTOPS
+
+Set the Custos production environment variable `CUSTOS_FTOPS_CLIENT_SECRET_HASH` to the base64url-encoded SHA-256 digest of the exact private FTOPS web client secret string. The release appends the confidential `ftops-web` identity client with callback `https://ops.from-trees.com/auth/callback/custos`. Existing clients and MCP resources carry forward. Store the raw credential and identity mappings in protected FTOPS Worker configuration. [FTOPS workspace sign-in](https://github.com/noahpeters/ftops/blob/main/docs/workspace-sign-in.md)

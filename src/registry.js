@@ -43,6 +43,18 @@ export function registry(env) {
     config.resources.push({ uri: resource, name: "Métis", scopes: ["metis:operate"], policyBinding: "POLICY_METIS",
       introspectionId: "metis-mcp", secretHash: registration.inspectorHash });
   }
+  if (env.FTOPS_CLIENT_SECRET_HASH) {
+    if (!/^[\w-]{43}$/.test(env.FTOPS_CLIENT_SECRET_HASH))
+      throw Error("Invalid FTOPS client registration");
+    config.clients.push({
+      id: "ftops-web",
+      name: "FTOPS",
+      identity: true,
+      redirectUris: ["https://ops.from-trees.com/auth/callback/custos"],
+      resources: [],
+      secretHash: env.FTOPS_CLIENT_SECRET_HASH,
+    });
+  }
   const clients = indexed(config.clients, "id");
   const resources = indexed(config.resources, "uri");
   const inspectors = indexed(config.resources, "introspectionId");
