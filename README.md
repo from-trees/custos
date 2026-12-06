@@ -6,8 +6,8 @@ Custos is the From Trees identity and OAuth provider. People sign in with an ema
 
 1. Open Custos directly or choose sign-in in a registered app.
 2. Enter your email address and the code from the email. The code lasts ten minutes and allows five attempts. You can request another after one minute.
-3. For an app or agent, review its name, requested access and resource, then choose **Allow** or **Deny**.
-4. Open the issuer's home page to review and revoke connections or sign out. Signing out ends the current browser session. Revoking a connection invalidates its access and refresh tokens.
+3. For an app or agent, review its name, requested access and resource, then choose **Allow** or **Deny**. Custos remembers approval across sign-ins for that account, app and resource. It asks again when the app requests additional permissions, explicitly requests consent, or you have revoked its access.
+4. Open the issuer's home page to review and revoke connections or sign out. Signing out ends the current browser session. Revoking a connection forgets its approval and invalidates its outstanding codes, access tokens and refresh tokens.
 
 | Credential         | Lifetime                                                                    |
 | ------------------ | --------------------------------------------------------------------------- |
@@ -15,7 +15,7 @@ Custos is the From Trees identity and OAuth provider. People sign in with an ema
 | Authorization code | Five minutes, single use, bound to client, callback and S256 PKCE challenge |
 | OIDC ID token      | Up to five minutes                                                          |
 | Access token       | Up to one hour, capped by the grant expiry                                  |
-| MCP connection     | Thirty days from consent, with single-use rotating refresh tokens           |
+| MCP connection     | Thirty days from authorization, with single-use rotating refresh tokens           |
 
 ## Run the checks
 

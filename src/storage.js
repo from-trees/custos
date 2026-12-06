@@ -14,6 +14,21 @@ export function initialize(sql) {
       kind TEXT NOT NULL, expires INTEGER NOT NULL, spent INTEGER NOT NULL DEFAULT 0);
     CREATE INDEX IF NOT EXISTS grant_tokens ON tokens(grant_id);
   `);
+  // Seed once, while upgrading a store whose outstanding grants already represent explicit consent.
+  if (
+    !sql
+      .exec(
+        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='approvals'",
+      )
+      .toArray().length
+  ) {
+    sql.exec(`CREATE TABLE approvals (sub TEXT NOT NULL, client TEXT NOT NULL, resource TEXT NOT NULL,
+      scope TEXT NOT NULL, PRIMARY KEY(sub, client, resource, scope))`);
+    sql.exec(`INSERT OR IGNORE INTO approvals
+      SELECT g.sub,g.client,g.resource,s.value FROM grants g,
+      json_each(replace(json_array(g.scope),' ','","')) s
+      WHERE g.expires>unixepoch() AND (g.used=1 OR g.code_expires>unixepoch())`);
+  }
 }
 export function cleanup(sql, time) {
   for (const table of [

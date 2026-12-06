@@ -95,12 +95,27 @@ export async function authorize(store, request, env, reg, raw, decision) {
     (params.prompt === "login" ||
       (params.max_age !== undefined &&
         (!session || now() - session.issued >= Number(params.max_age))));
-  if (params.prompt === "none")
-    return reply({
-      error: session && !reauthenticate ? "consent_required" : "login_required",
-    });
-  if (!session || reauthenticate) return loginForm(returnTo);
-  if (!decision) {
+  if (!session || reauthenticate) {
+    return params.prompt === "none"
+      ? reply({ error: "login_required" })
+      : loginForm(returnTo);
+  }
+  const target = [session.sub, client.id, auth.resource];
+  const scopes = auth.scope.split(" ");
+  function approved() {
+    const saved = new Set(
+      store.sql
+        .exec(
+          "SELECT scope FROM approvals WHERE sub=? AND client=? AND resource=?",
+          ...target,
+        )
+        .toArray()
+        .map((row) => row.scope),
+    );
+    return scopes.every((scope) => saved.has(scope));
+  }
+  if (!decision && (params.prompt === "consent" || !approved())) {
+    if (params.prompt === "none") return reply({ error: "consent_required" });
     const resourceName = auth.identity
       ? "your Custos identity"
       : reg.resources.get(auth.resource).name;
@@ -131,8 +146,8 @@ export async function authorize(store, request, env, reg, raw, decision) {
     );
     return response;
   }
-  if (decision.decision === "deny") return reply({ error: "access_denied" });
-  if (decision.decision !== "allow") reject("invalid_request");
+  if (decision?.decision === "deny") return reply({ error: "access_denied" });
+  if (decision && decision.decision !== "allow") reject("invalid_request");
   if (!auth.identity) {
     const binding = env[reg.resources.get(auth.resource).policyBinding];
     if (!binding) return reply({ error: "temporarily_unavailable" });
@@ -163,30 +178,42 @@ export async function authorize(store, request, env, reg, raw, decision) {
   const code = secret(),
     key = await digest(code),
     time = now();
-  if (
-    !store.row(
-      "SELECT 1 FROM sessions WHERE key=? AND expires>?",
-      session.key,
-      time,
+  return store.transaction(() => {
+    if (
+      !store.row(
+        "SELECT 1 FROM sessions WHERE key=? AND expires>?",
+        session.key,
+        time,
+      )
     )
-  )
-    return reply({ error: "login_required" });
-  const expires = auth.identity ? session.expires : time + GRANT_SECONDS;
-  store.sql.exec(
-    `INSERT INTO grants(id,sub,client,resource,scope,redirect,challenge,nonce,auth_time,code_key,code_expires,expires)
-    VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
-    crypto.randomUUID(),
-    session.sub,
-    client.id,
-    auth.resource,
-    auth.scope,
-    params.redirect_uri,
-    params.code_challenge,
-    params.nonce || "",
-    session.issued,
-    key,
-    Math.min(time + 300, expires),
-    expires,
-  );
-  return reply({ code });
+      return reply({ error: "login_required" });
+    // Recheck after the policy call and hashing, which can interleave with a revocation.
+    if (!decision && !approved()) return reply({ error: "consent_required" });
+    if (decision) {
+      store.sql.exec(
+        `INSERT OR IGNORE INTO approvals(sub,client,resource,scope)
+        SELECT ?,?,?,value FROM json_each(?)`,
+        ...target,
+        JSON.stringify(scopes),
+      );
+    }
+    const expires = auth.identity ? session.expires : time + GRANT_SECONDS;
+    store.sql.exec(
+      `INSERT INTO grants(id,sub,client,resource,scope,redirect,challenge,nonce,auth_time,code_key,code_expires,expires)
+      VALUES(?,?,?,?,?,?,?,?,?,?,?,?)`,
+      crypto.randomUUID(),
+      session.sub,
+      client.id,
+      auth.resource,
+      auth.scope,
+      params.redirect_uri,
+      params.code_challenge,
+      params.nonce || "",
+      session.issued,
+      key,
+      Math.min(time + 300, expires),
+      expires,
+    );
+    return reply({ code });
+  });
 }
