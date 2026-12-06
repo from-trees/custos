@@ -11,7 +11,7 @@ export function emailMergeConfig(raw) {
   const { subject, current, primary, alias } = JSON.parse(raw);
   if (!/^[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}$/.test(subject ?? "") ||
       ![current, primary, alias].every(validMailbox) ||
-      new Set([current, primary, alias]).size !== 3) throw Error("Invalid Custos email merge settings");
+      current === primary || current === alias) throw Error("Invalid Custos email merge settings");
   return { subject, current, primary, alias };
 }
 
@@ -23,12 +23,13 @@ export function mergeVerifiedEmail(store, settings, email) {
 
   const survivor = store.row("SELECT email FROM users WHERE sub=?", subject);
   const primaryAlias = store.row("SELECT sub FROM login_aliases WHERE email=?", primary);
+  const aliasCount = alias === primary ? 1 : 2;
   const formerAliases = store.sql.exec("SELECT email,sub FROM login_aliases WHERE email IN (?,?)", current, alias).toArray();
   if (survivor?.email === primary && !primaryAlias &&
-      formerAliases.length === 2 && formerAliases.every(row => row.sub === subject)) return;
+      formerAliases.length === aliasCount && formerAliases.every(row => row.sub === subject)) return;
 
   const occupied = store.row("SELECT sub FROM users WHERE email=?", primary);
-  if (survivor?.email !== current || occupied || primaryAlias || formerAliases.length)
+  if (survivor?.email !== current || (occupied && alias !== primary) || primaryAlias || formerAliases.length)
     reject("email_merge_conflict", 409);
 
   const retired = store.row("SELECT sub FROM users WHERE email=?", alias);
@@ -42,5 +43,6 @@ export function mergeVerifiedEmail(store, settings, email) {
   }
   store.sql.exec("DELETE FROM challenges WHERE email IN (?,?,?)", current, alias, primary);
   store.sql.exec("UPDATE users SET email=? WHERE sub=?", primary, subject);
-  store.sql.exec("INSERT INTO login_aliases(email,sub) VALUES (?,?),(?,?)", current, subject, alias, subject);
+  store.sql.exec("INSERT INTO login_aliases(email,sub) VALUES (?,?)", current, subject);
+  if (alias !== primary) store.sql.exec("INSERT INTO login_aliases(email,sub) VALUES (?,?)", alias, subject);
 }
