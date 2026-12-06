@@ -82,3 +82,27 @@ test("release verification checks the live revision, issuer, keys and email sign
   await verifyRelease(sha, request);
   await assert.rejects(verifyRelease("old-release", request));
 });
+
+test("Métis enrollment adds scoped registrations while preserving existing apps", async () => {
+  const { registry } = await import("../src/registry.js");
+  const previous = { clients: [{ id: "existing", name: "Existing", identity: true,
+    redirectUris: ["https://existing.example/callback"], resources: [] }], resources: [] };
+  const registration = { webHash: "a".repeat(43), inspectorHash: "b".repeat(43),
+    chatgptRedirectUris: ["https://chatgpt.com/connector_platform_oauth_redirect"] };
+  const settings = { CUSTOS_METIS_REGISTRATION: JSON.stringify(registration) };
+  const names = new Set(["SIGNING_JWK", "REGISTRY"]);
+  const updates = releaseSecrets(names, settings);
+  assert.deepEqual(Object.keys(updates), ["METIS_REGISTRATION"]);
+  const combined = registry({ REGISTRY: JSON.stringify(previous), ...updates });
+  assert.deepEqual(combined.clients.get("existing"), previous.clients[0]);
+  assert.deepEqual(combined.clients.get("metis-web").resources, []);
+  const agent = combined.clients.get("metis-chatgpt");
+  assert.equal(agent.identity, false);
+  const resource = combined.resources.get(agent.resources[0]);
+  assert.equal(resource.policyBinding, "POLICY_METIS");
+  assert.deepEqual(resource.scopes, ["metis:operate"]);
+  for (const invalid of [{webHash:registration.inspectorHash}, {chatgptRedirectUris:["https://chatgpt.com/connector/oauth/*"]},
+    {chatgptRedirectUris:["https://other.test/callback"]}]) {
+    assert.throws(() => releaseSecrets(names, {CUSTOS_METIS_REGISTRATION:JSON.stringify({...registration,...invalid})}));
+  }
+});

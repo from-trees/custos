@@ -64,6 +64,7 @@ jobs:
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare.outputs.token }}
           CLOUDFLARE_ACCOUNT_ID: ${{ steps.cloudflare.outputs.account-id }}
+          CUSTOS_METIS_REGISTRATION: ${{ vars.CUSTOS_METIS_REGISTRATION }}
           CUSTOS_REGISTRY: ${{ secrets.CUSTOS_REGISTRY }}
         run: |
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"

@@ -10,6 +10,11 @@
   },
   "services": [
     {
+      "binding": "POLICY_METIS",
+      "service": "metis-ui",
+      "props": { "custosDelegation": true },
+    },
+    {
       "binding": "SIGN_IN_MAIL",
       "service": "credential-broker",
       "entrypoint": "CustosMail",

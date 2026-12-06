@@ -35,6 +35,11 @@ export function releaseSecrets(existing, settings) {
   } else if (!existing.has("REGISTRY")) {
     secrets.REGISTRY = JSON.stringify({ clients: [], resources: [] });
   }
+  if (settings.CUSTOS_METIS_REGISTRATION) {
+    registry({ REGISTRY: settings.CUSTOS_REGISTRY || '{"clients":[],"resources":[]}',
+      METIS_REGISTRATION: settings.CUSTOS_METIS_REGISTRATION });
+    secrets.METIS_REGISTRATION = settings.CUSTOS_METIS_REGISTRATION;
+  }
   if (!existing.has("SIGNING_JWK")) {
     const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 3072 });
     secrets.SIGNING_JWK = JSON.stringify({

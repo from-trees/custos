@@ -101,3 +101,9 @@ Use an OIDC client library to check the authorization response, state, issuer, I
 The connection has its own identity after consent. Application-specific membership changes, permission management, upstream workspace identity providers and existing-account migration belong to the adopting apps. Custos v1 authenticates agents through human-approved delegation.
 
 Protocol references: [OpenID Connect Core](https://openid.net/specs/openid-connect-core-1_0.html), [MCP authorization](https://modelcontextprotocol.io/specification/2025-11-25/basic/authorization), [OAuth security best current practice](https://www.rfc-editor.org/rfc/rfc9700.html).
+
+## Enroll Métis
+
+The Métis web client is `metis-web`. ChatGPT uses the separately registered public client `metis-chatgpt` and can request `metis:operate` for `https://metis-mcp.from-trees.com/mcp`. Custos checks authority with the private `POLICY_METIS` service binding. The binding carries the `custosDelegation` property that selects the policy handler in the Métis UI Worker.
+
+Set the Custos production environment variable `CUSTOS_METIS_REGISTRATION` to JSON with `webHash`, `inspectorHash`, and `chatgptRedirectUris`. The two hashes are base64url-encoded SHA-256 digests of the distinct client and introspection secrets. Register the exact HTTPS callback supplied by the Métis ChatGPT connector. The release adds these registrations alongside the existing private registry. Raw client credentials belong in protected runtime storage. See the [Métis enrollment and cutover guide](https://github.com/noahpeters/metis/blob/main/docs/custos.md).
