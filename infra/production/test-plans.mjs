@@ -11,7 +11,7 @@ const exec = promisify(execFile);
 const account = "1".repeat(32),
   zone = "2".repeat(32),
   id = "3".repeat(32);
-const hostname = "auth.from-trees.com";
+const hostname = "signin.from-trees.com";
 let service;
 const server = createServer((req, res) => {
   const path = new URL(req.url, "http://localhost").pathname;

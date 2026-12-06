@@ -6,7 +6,7 @@
   "workers_dev": false,
   "preview_urls": false,
   "vars": {
-    "ISSUER": "https://auth.from-trees.com",
+    "ISSUER": "https://signin.from-trees.com",
   },
   "services": [
     {

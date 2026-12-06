@@ -51,7 +51,7 @@ test("secret discovery distinguishes a new Worker from missing API access", asyn
 });
 
 test("release verification checks the live revision, issuer, keys and email sign-in page", async () => {
-  const issuer = "https://auth.from-trees.com",
+  const issuer = "https://signin.from-trees.com",
     sha = "a".repeat(40);
   const { SIGNING_JWK } = releaseSecrets(new Set(), {});
   const privateKey = JSON.parse(SIGNING_JWK);

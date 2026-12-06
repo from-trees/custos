@@ -46,9 +46,6 @@ jobs:
     concurrency:
       group: custos-production
       cancel-in-progress: false
-    env:
-      TF_IN_AUTOMATION: "true"
-      TF_INPUT: "false"
     steps:
       - uses: actions/checkout@df4cb1c069e1874edd31b4311f1884172cec0e10
         with:
@@ -57,23 +54,12 @@ jobs:
         with:
           node-version: 24
           cache: npm
-      - uses: hashicorp/setup-terraform@b9cd54a3c349d3f38e8881555d616ced269862dd
-        with:
-          terraform_version: 1.16.0
-          terraform_wrapper: false
       - run: npm ci
-      - name: Initialize production infrastructure
-        run: terraform -chdir=infra/production init -input=false -lockfile=readonly
       - name: Confirm this revision is still current
         run: test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
       - name: Acquire the Custos deployment token
         id: cloudflare
         uses: from-trees/credential-broker/actions/cloudflare-deployment@7a3f7b098b759266278e52d0887068efeef85f08
-      - name: Plan the custom domain in the enrolled account
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare.outputs.token }}
-          TF_VAR_account_id: ${{ steps.cloudflare.outputs.account-id }}
-        run: terraform -chdir=infra/production plan -out="$RUNNER_TEMP/custos.tfplan"
       - name: Verify current main and deploy the tagged Worker
         env:
           CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare.outputs.token }}
@@ -83,11 +69,7 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
           node infra/production/deploy-worker.mjs
-      - name: Attach the custom domain to the deployed Worker
-        env:
-          CLOUDFLARE_API_TOKEN: ${{ steps.cloudflare.outputs.token }}
-        run: terraform -chdir=infra/production apply "$RUNNER_TEMP/custos.tfplan"
       - name: Verify the public issuer at this revision
         run: |
           node infra/production/verify-release.mjs
-          echo "Verified https://auth.from-trees.com at \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"
+          echo "Verified https://signin.from-trees.com at \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"

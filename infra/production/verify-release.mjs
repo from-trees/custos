@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { setTimeout as sleep } from "node:timers/promises";
 import { createPublicKey } from "node:crypto";
 
-const issuer = "https://auth.from-trees.com";
+const issuer = "https://signin.from-trees.com";
 export async function verifyRelease(sha, request = fetch) {
   const read = async (path, status = 200) => {
     const response = await request(issuer + path, {

@@ -17,7 +17,7 @@ variable "account_id" {
 }
 
 locals {
-  hostname = "auth.from-trees.com"
+  hostname = "signin.from-trees.com"
   service  = "custos"
 }
 
