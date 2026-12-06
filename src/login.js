@@ -1,3 +1,4 @@
+import { mergeVerifiedEmail, validMailbox } from "./email-merge.js";
 import {
   digest,
   emailCode,
@@ -74,9 +75,7 @@ export async function start(store, env, request, form, reg) {
     u.hash
   )
     reject("invalid_request");
-  const mailbox =
-    /^[a-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[a-z0-9!#$%&'*+/=?^_`{|}~-]+)*@(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
-  if (email.length > 254 || email.indexOf("@") > 64 || !mailbox.test(email))
+  if (!validMailbox(email))
     return loginForm(to, "Enter a valid email address.", 400);
   if (!env.SIGN_IN_MAIL) reject("temporarily_unavailable", 503);
   const time = now(),
@@ -127,7 +126,7 @@ export async function start(store, env, request, form, reg) {
   }
   return verifyForm(reg, challenge, "", 200, to);
 }
-export async function verify(store, form, reg) {
+export async function verify(store, form, reg, emailMerge) {
   if (
     !/^[\w-]{43}$/.test(form.challenge ?? "") ||
     !/^\d{6}$/.test(form.code ?? "")
@@ -148,18 +147,19 @@ export async function verify(store, form, reg) {
     );
     if (!row || row.proof !== proof) return null;
     store.sql.exec("DELETE FROM challenges WHERE key=?", key);
+    mergeVerifiedEmail(store, emailMerge, row.email);
+    const linked = store.row("SELECT sub FROM login_aliases WHERE email=?", row.email);
+    if (!linked) {
+      store.sql.exec(
+        "INSERT INTO users(sub,email) VALUES (?,?) ON CONFLICT(email) DO NOTHING",
+        crypto.randomUUID(),
+        row.email,
+      );
+    }
+    const sub = linked?.sub ?? store.row("SELECT sub FROM users WHERE email=?", row.email).sub;
     store.sql.exec(
-      "INSERT INTO users(sub,email) VALUES (?,?) ON CONFLICT(email) DO NOTHING",
-      crypto.randomUUID(),
-      row.email,
-    );
-    store.sql.exec(
-      "INSERT INTO sessions(key,sub,issued,expires,resume) SELECT ?,sub,?,?,? FROM users WHERE email=?",
-      session,
-      time,
-      time + SESSION_SECONDS,
-      row.return_to,
-      row.email,
+      "INSERT INTO sessions(key,sub,issued,expires,resume) VALUES (?,?,?,?,?)",
+      session, sub, time, time + SESSION_SECONDS, row.return_to,
     );
     return row.return_to;
   });
@@ -192,9 +192,11 @@ export function account(store, session, reg) {
     <button class="secondary">Revoke access</button></form></section>`,
     )
     .join("");
+  const aliases = store.sql.exec("SELECT email FROM login_aliases WHERE sub=? ORDER BY email", session.sub).toArray();
+  const otherAddresses = aliases.length ? `<p>Other sign-in addresses: ${aliases.map(row => escape(row.email)).join(", ")}</p>` : "";
   return page(
     "Your account",
-    `<p>Signed in as ${escape(session.email)}</p><h2>Connections</h2>${rows || "<p>No active connections.</p>"}
+    `<p>Signed in as ${escape(session.email)}</p>${otherAddresses}<h2>Connections</h2>${rows || "<p>No active connections.</p>"}
     <form method="post" action="/logout"><button>Sign out</button></form>`,
   );
 }

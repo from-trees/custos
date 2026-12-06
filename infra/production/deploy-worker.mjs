@@ -3,6 +3,7 @@ import { generateKeyPairSync, randomUUID } from "node:crypto";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { emailMergeConfig } from "../../src/email-merge.js";
 import { registry } from "../../src/registry.js";
 
 export async function secretNames(account, token, request = fetch) {
@@ -34,6 +35,9 @@ export function releaseSecrets(existing, settings) {
     secrets.REGISTRY = settings.CUSTOS_REGISTRY;
   } else if (!existing.has("REGISTRY")) {
     secrets.REGISTRY = JSON.stringify({ clients: [], resources: [] });
+  }
+  if (settings.CUSTOS_EMAIL_MERGE) {
+    secrets.EMAIL_MERGE = JSON.stringify(emailMergeConfig(settings.CUSTOS_EMAIL_MERGE));
   }
   if (!existing.has("SIGNING_JWK")) {
     const { privateKey } = generateKeyPairSync("rsa", { modulusLength: 3072 });

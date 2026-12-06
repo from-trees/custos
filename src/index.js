@@ -109,7 +109,7 @@ export class Identity extends DurableObject {
           await this.ctx.storage.setAlarm(Date.now() + DAY * 1000);
         return start(this, env, request, form, reg);
       }
-      if (p === "/login/verify") return verify(this, form, reg);
+      if (p === "/login/verify") return verify(this, form, reg, env.EMAIL_MERGE);
       if (p === "/authorize")
         return authorize(this, request, env, reg, form.request, form);
       if (p === "/token") return exchange(this, request, env, reg, form);

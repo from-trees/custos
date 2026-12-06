@@ -20,6 +20,9 @@ const rpSecret = random(),
   otherSecret = random();
 const mailbox = new Map();
 let workspaceAllows = true;
+const merge = {subject: "10000000-0000-4000-8000-000000000001",
+  current: "existing-owner@example.test", primary: "new-primary@example.test",
+  alias: "retired-duplicate@example.test"};
 let runtime;
 before(async () => {
   const { privateKey } = await generateKeyPair("RS256", { extractable: true });
@@ -80,6 +83,11 @@ before(async () => {
       import worker, { Identity as Provider } from "./provider.mjs";
       const clock = Date.now.bind(Date);
       export class Identity extends Provider {
+        constructor(ctx, env) {
+          super(ctx, env);
+          if (!this.row("SELECT sub FROM users WHERE sub=?", ${JSON.stringify(merge.subject)}))
+            this.sql.exec("INSERT INTO users(sub,email) VALUES (?,?)", ${JSON.stringify(merge.subject)}, ${JSON.stringify(merge.current)});
+        }
         fetch(request) {
           const offset = Number(request.headers.get("X-Fixture-Offset") || 0);
           Date.now = () => clock() + offset*1000;
@@ -100,6 +108,7 @@ before(async () => {
         ISSUER: issuer,
         RELEASE: { tag: "fixture-revision" },
         REGISTRY: JSON.stringify(registry),
+        EMAIL_MERGE: JSON.stringify(merge),
         SIGNING_JWK: JSON.stringify(key),
       },
       serviceBindings: {
@@ -656,4 +665,52 @@ test("remembered delegation rechecks workspace policy and account revocation cov
       "ticket",
     ),
   );
+});
+
+test("verifying the new primary preserves the subject and consent, and retires the duplicate", async () => {
+  const current = await login(merge.current);
+  const duplicate = await login(merge.alias);
+  async function token(session, authorize) {
+    const req = authorization(true);
+    const code = (await authorize(req, session)).get("code");
+    assert.ok(code);
+    const result = await post("/token", redemption(req, code), {Authorization: basic("site", rpSecret)});
+    assert.equal(result.status, 200);
+    return (await result.json()).access_token;
+  }
+  const currentToken = await token(current, consent);
+  const newCode = await start(merge.primary);
+  const wrongCode = newCode.code === "000000" ? "000001" : "000000";
+  assert.equal((await post("/login/verify", {...newCode, code: wrongCode})).status, 401);
+  async function info(value) {
+    return get("/userinfo", {Authorization: "Bearer " + value});
+  }
+  assert.equal((await (await info(currentToken)).json()).email, merge.current);
+  assert.match(await (await get("/", duplicate)).text(), /Your account/);
+
+  const duplicateToken = await token(duplicate, consent);
+  assert.equal((await post("/login/verify", newCode)).status, 409);
+  assert.equal((await info(duplicateToken)).status, 200);
+  assert.equal((await post("/connections/revoke", {client:"site",resource:issuer + "/userinfo"}, duplicate)).status, 303);
+
+  const verified = await post("/login/verify", newCode);
+  assert.equal(verified.status, 303);
+  const primary = {Cookie: verified.headers.get("set-cookie").split(";")[0]};
+  assert.match(await (await get("/", duplicate)).text(), /Send code/);
+
+  const clock = {"X-Fixture-Offset": "61"};
+  async function signInAgain(address) {
+    const start = await post("/login/start", {email: address}, clock);
+    assert.equal(start.status, 200);
+    const verified = await post("/login/verify", {challenge: field(await start.text(), "challenge"), code: mailbox.get(address)}, clock);
+    assert.equal(verified.status, 303);
+    return {Cookie: verified.headers.get("set-cookie").split(";")[0]};
+  }
+  const tokens = [currentToken];
+  for (const browser of [primary, await signInAgain(merge.current), await signInAgain(merge.alias), await signInAgain(merge.primary)]) {
+    tokens.push(await token(browser, remembered));
+  }
+  for (const value of tokens) {
+    assert.deepEqual(await (await info(value)).json(), {sub:merge.subject, email:merge.primary, email_verified:true});
+  }
 });
