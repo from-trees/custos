@@ -196,7 +196,7 @@ export function account(store, session, reg) {
   const otherAddresses = aliases.length ? `<p>Other sign-in addresses: ${aliases.map(row => escape(row.email)).join(", ")}</p>` : "";
   return page(
     "Your account",
-    `<p>Signed in as ${escape(session.email)}</p>${otherAddresses}<h2>Connections</h2>${rows || "<p>No active connections.</p>"}
+    `<p>Signed in as ${escape(session.email)}</p>${otherAddresses}<p>Account ID <code>${escape(session.sub)}</code></p><h2>Connections</h2>${rows || "<p>No active connections.</p>"}
     <form method="post" action="/logout"><button>Sign out</button></form>`,
   );
 }
