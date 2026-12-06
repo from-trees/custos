@@ -137,6 +137,8 @@ export default {
         ? new Response(null, { status: 204 })
         : await env.IDENTITY.getByName("provider").fetch(request);
     const result = secured(response);
+    if (discovery.includes(url.pathname) && env.RELEASE?.tag)
+      result.headers.set("X-Custos-Revision", env.RELEASE.tag);
     if (publicApi.has(url.pathname)) {
       result.headers.set("Access-Control-Allow-Origin", "*");
       result.headers.set("Access-Control-Allow-Methods", "GET, POST, OPTIONS");

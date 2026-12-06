@@ -4,3 +4,7 @@ dist/
 .dev.vars*
 .env*
 *.pem
+.terraform/
+*.tfstate*
+*.tfplan
+*.tfvars

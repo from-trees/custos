@@ -21,6 +21,19 @@ Custos is the From Trees identity and OAuth provider. People sign in with an ema
 
 Use Node.js 24 and run `npm ci`, then `npm run verify`. The command builds the Worker and runs protocol tests in workerd using Miniflare, SQLite Durable Objects, synthetic signing keys, a test mailbox and a private workspace policy fixture. CI runs the same checks on pull requests.
 
+## Production release
+
+The production issuer is `https://auth.from-trees.com`. Merging into `main` runs the Worker tests and Terraform checks for that commit. GitHub Actions serializes production releases, deploys the tagged Worker with the repository's Wrangler, then applies the saved Terraform plan for the hostname. Cloudflare provides the custom domain's DNS and TLS certificate. The release checks both discovery documents for the deployed commit, reads the public signing keys, and opens the sign-in page.
+
+Wrangler owns the Worker, version metadata, secrets and SQLite Durable Object migrations. Terraform discovers the active `from-trees.com` zone and its account, then creates or imports the Custos custom domain. Each fresh runner recovers the existing domain from Cloudflare. An existing assignment to another Worker stops the plan before deployment.
+
+The first release needs two credentials supplied through GitHub Actions repository, organization or production-environment secrets:
+
+- `CLOUDFLARE_API_TOKEN` with access to read the zone and manage Workers scripts and custom domains in the target account.
+- `RESEND_API_KEY` for a verified sender. The default is `From Trees <sign-in@from-trees.com>`. Set the optional GitHub variable `CUSTOS_EMAIL_FROM` if the verified sender uses a different address.
+
+The release generates the initial RSA signing key, stores it as a Worker secret, and initializes an empty client and resource registry. Subsequent releases inherit the signing key and registry. They also inherit the existing mail secret when GitHub supplies no replacement. Optional `CLOUDFLARE_ACCOUNT_ID` restricts zone discovery to one account. An optional `CUSTOS_REGISTRY` GitHub secret supplies an explicit registry update during app adoption. Add the matching private policy service bindings to Wrangler when onboarding an MCP resource.
+
 ## Configure an issuer
 
 Use a dedicated HTTPS origin with no path or trailing slash. The Wrangler configuration defines the Worker and its private `IDENTITY` namespace. One object owns the issuer's accounts, sessions, consents, grants and token digests. Preserve that namespace and the issuer origin across releases. This initial single-object design serializes writes and has one object's throughput and storage limits.

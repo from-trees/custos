@@ -1,7 +1,11 @@
 name: Provider checks
-on: [push, pull_request]
+on:
+  push:
+    branches: [main]
+  pull_request:
 permissions:
   contents: read
+
 jobs:
   verify:
     runs-on: ubuntu-latest
@@ -13,3 +17,75 @@ jobs:
           cache: npm
       - run: npm ci
       - run: npm run verify
+
+  terraform:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.16.0
+          terraform_wrapper: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - run: terraform -chdir=infra/production fmt -check -recursive
+      - run: terraform -chdir=infra/production init -input=false -lockfile=readonly
+      - run: terraform -chdir=infra/production validate
+      - run: node infra/production/test-plans.mjs
+
+  deploy:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [verify, terraform]
+    environment: production
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    concurrency:
+      group: custos-production
+      cancel-in-progress: false
+    env:
+      TF_IN_AUTOMATION: "true"
+      TF_INPUT: "false"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
+      - uses: hashicorp/setup-terraform@v3
+        with:
+          terraform_version: 1.16.0
+          terraform_wrapper: false
+      - run: npm ci
+      - name: Initialize production infrastructure
+        run: terraform -chdir=infra/production init -input=false -lockfile=readonly
+      - name: Discover the account and plan the custom domain
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          TF_VAR_account_id: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          : "${CLOUDFLARE_API_TOKEN:?Missing Cloudflare deployment credential}"
+          terraform -chdir=infra/production plan -out="$RUNNER_TEMP/custos.tfplan"
+          account="$(terraform -chdir=infra/production show -json "$RUNNER_TEMP/custos.tfplan" | jq -er '.planned_values.outputs.account_id.value')"
+          [[ "$account" =~ ^[a-f0-9]{32}$ ]]
+          echo "CLOUDFLARE_ACCOUNT_ID=$account" >> "$GITHUB_ENV"
+      - name: Verify current main and deploy the tagged Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          RESEND_API_KEY: ${{ secrets.RESEND_API_KEY }}
+          CUSTOS_REGISTRY: ${{ secrets.CUSTOS_REGISTRY }}
+          CUSTOS_EMAIL_FROM: ${{ vars.CUSTOS_EMAIL_FROM }}
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git ls-remote --exit-code origin refs/heads/main | cut -f1)" = "$GITHUB_SHA"
+          node infra/production/deploy-worker.mjs
+      - name: Attach the custom domain to the deployed Worker
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+        run: terraform -chdir=infra/production apply "$RUNNER_TEMP/custos.tfplan"
+      - name: Verify the public issuer at this revision
+        run: |
+          node infra/production/verify-release.mjs
+          echo "Verified https://auth.from-trees.com at \`$GITHUB_SHA\`." >> "$GITHUB_STEP_SUMMARY"

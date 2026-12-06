@@ -89,6 +89,7 @@ before(async () => {
       durableObjects: { IDENTITY: { className: "Identity", useSQLite: true } },
       bindings: {
         ISSUER: issuer,
+        RELEASE: { tag: "fixture-revision" },
         REGISTRY: JSON.stringify(registry),
         SIGNING_JWK: JSON.stringify(key),
         EMAIL_FROM: "Custos <signin@example.test>",
@@ -218,7 +219,9 @@ async function connect(cookies) {
 }
 
 test("discovery publishes a consistent OIDC and OAuth issuer, with only public signing material", async () => {
-  const oidc = await (await get("/.well-known/openid-configuration")).json();
+  const discovery = await get("/.well-known/openid-configuration");
+  assert.equal(discovery.headers.get("X-Custos-Revision"), "fixture-revision");
+  const oidc = await discovery.json();
   assert.deepEqual(
     oidc,
     await (await get("/.well-known/oauth-authorization-server")).json(),
