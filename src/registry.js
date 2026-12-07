@@ -67,6 +67,15 @@ export function registry(env) {
       secretHash: env.CABINITRON_CLIENT_SECRET_HASH,
     });
   }
+  if (env.ISSUER === "https://signin.from-trees.com") {
+    config.clients.push({
+      id: "email-explorer-web",
+      name: "From Trees Webmail",
+      identity: true,
+      redirectUris: ["https://ee.from-trees.com/api/v1/auth/custos/callback"],
+      resources: [],
+    });
+  }
   const clients = indexed(config.clients, "id");
   const resources = indexed(config.resources, "uri");
   const inspectors = indexed(config.resources, "introspectionId");

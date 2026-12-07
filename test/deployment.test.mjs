@@ -140,3 +140,21 @@ test("Cabinitron and FTOPS can be enrolled without replacing one another", async
   });
   assert.throws(() => releaseSecrets(existing, { CUSTOS_CABINITRON_CLIENT_SECRET_HASH: "invalid" }));
 });
+
+test("production email explorer registration adds an exact public PKCE client", async () => {
+  const { registry } = await import("../src/registry.js");
+  const previous = { id: "existing", name: "Existing", identity: true,
+    redirectUris: ["https://existing.example/callback"], resources: [] };
+  const env = { REGISTRY: JSON.stringify({ clients: [previous], resources: [] }) };
+  assert.equal(registry(env).clients.has("email-explorer-web"), false);
+  const { clients, resources } = registry({ ...env, ISSUER: "https://signin.from-trees.com" });
+  assert.deepEqual(clients.get("existing"), previous);
+  assert.deepEqual(clients.get("email-explorer-web"), {
+    id: "email-explorer-web",
+    name: "From Trees Webmail",
+    identity: true,
+    redirectUris: ["https://ee.from-trees.com/api/v1/auth/custos/callback"],
+    resources: [],
+  });
+  assert.equal(resources.size, 0);
+});
