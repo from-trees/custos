@@ -13,6 +13,7 @@
     "pretest": "npm run build"
   },
   "dependencies": {
+    "@simplewebauthn/server": "14.1.0",
     "jose": "6.3.0"
   },
   "devDependencies": {

@@ -1,9 +1,10 @@
 import { after, before, test } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, generateKeyPairSync, randomBytes, sign } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 import { createLocalJWKSet, exportJWK, generateKeyPair, jwtVerify } from "jose";
+import { isoCBOR } from "@simplewebauthn/server/helpers";
 
 const issuer = "https://custos.example";
 const resource = "https://app.example/workspaces/oak/mcp";
@@ -722,4 +723,119 @@ test("an authorization request can prefill the email without verifying it", asyn
   assert.equal(mailbox.has("hint@example.test"), false);
   const invalid = await get(authorization(true, { login_hint: 'invalid" onclick="x' }).path);
   assert.doesNotMatch(await invalid.text(), /onclick=/);
+});
+
+test("enrolled passkeys sign in without email and resume the original OAuth request", async () => {
+  const enrollmentRequest = authorization(true, { prompt: "login" });
+  const initial = await get(enrollmentRequest.path);
+  const loginPage = await initial.text();
+  assert.match(loginPage, /id="email-login" hidden/);
+  assert.match(loginPage, /src="\/passkeys.js"/);
+  assert.match(initial.headers.get("Content-Security-Policy"), /connect-src 'self'/);
+
+  const email = "passkey-owner@example.test";
+  const code = await start(email, enrollmentRequest.path);
+  const failed = await post("/login/verify", {
+    ...code, code: code.code === "000000" ? "000001" : "000000", enroll_passkey: "yes",
+  });
+  assert.equal(failed.status, 401);
+  assert.equal(failed.headers.get("Set-Cookie"), null);
+  assert.doesNotMatch(await failed.text(), /id="passkey-enrollment"/);
+
+  const enrolled = await post("/login/verify", { ...code, enroll_passkey: "yes" });
+  assert.equal(enrolled.status, 200);
+  const emailCookie = { Cookie: enrolled.headers.get("Set-Cookie").split(";")[0] };
+  const html = await enrolled.text();
+  assert.match(html, /Continue without a passkey/);
+  assert.equal(/Max-Age=(\d+)/.exec(enrolled.headers.get("Set-Cookie"))[1], "604800");
+  const options = JSON.parse(/data-options="([^"]+)"/.exec(html)[1].replaceAll("&quot;", '"'));
+  assert.equal(options.authenticatorSelection.residentKey, "required");
+  assert.equal(options.authenticatorSelection.userVerification, "required");
+
+  const platform = generateKeyPairSync("ec", { namedCurve: "prime256v1" });
+  const { x, y } = platform.publicKey.export({ format: "jwk" });
+  const credentialId = randomBytes(32), id = credentialId.toString("base64url");
+  const publicKey = isoCBOR.encode(new Map([
+    [1, 2], [3, -7], [-1, 1], [-2, new Uint8Array(Buffer.from(x, "base64url"))],
+    [-3, new Uint8Array(Buffer.from(y, "base64url"))],
+  ]));
+  const authData = (flags, counter) => {
+    const data = Buffer.alloc(37);
+    createHash("sha256").update(new URL(issuer).hostname).digest().copy(data);
+    data[32] = flags;
+    data.writeUInt32BE(counter, 33);
+    return data;
+  };
+  const clientData = (type, challenge) => Buffer.from(JSON.stringify({ type, challenge, origin: issuer }));
+  const attestation = isoCBOR.encode(new Map([
+    ["fmt", "none"], ["attStmt", new Map()],
+    ["authData", new Uint8Array(Buffer.concat([
+      authData(0x45, 0), Buffer.alloc(16), Buffer.of(0, credentialId.length), credentialId, publicKey,
+    ]))],
+  ]));
+  const registration = { credential: JSON.stringify({
+    id, rawId: id, type: "public-key", clientExtensionResults: {},
+    response: {
+      clientDataJSON: clientData("webauthn.create", options.challenge).toString("base64url"),
+      attestationObject: Buffer.from(attestation).toString("base64url"),
+    },
+  }) };
+  assert.equal((await post("/passkeys/register", registration)).status, 401);
+  assert.equal((await post("/passkeys/register", registration, await login("other-passkey-session@example.test"))).status, 401);
+  assert.equal((await post("/passkeys/register", registration, emailCookie)).status, 200);
+  assert.equal((await post("/passkeys/register", registration, emailCookie)).status, 401);
+  const originalCode = (await consent(enrollmentRequest, emailCookie)).get("code");
+  const redeemed = await post("/token", redemption(enrollmentRequest, originalCode), {
+    Authorization: basic("site", rpSecret),
+  });
+  assert.equal(redeemed.status, 200);
+  const { id_token: originalIdToken } = await redeemed.json();
+
+  const req = authorization(true, { prompt: "login" });
+  assert.equal((await post("/passkeys/start", { return_to: "//other.example" })).status, 400);
+  assert.equal((await post("/passkeys/start", { return_to: req.path }, { Origin: "https://other.example" })).status, 403);
+  async function attempt(flags, counter) {
+    const res = await post("/passkeys/start", { return_to: req.path });
+    assert.equal(res.status, 200);
+    const { challenge, allowCredentials, userVerification } = await res.json();
+    assert.ok(!allowCredentials?.length);
+    assert.equal(userVerification, "required");
+    const data = authData(flags, counter);
+    const client = clientData("webauthn.get", challenge);
+    return {
+      cookie: { Cookie: res.headers.get("Set-Cookie").split(";")[0] },
+      form: { credential: JSON.stringify({
+        id, rawId: id, type: "public-key", clientExtensionResults: {},
+        response: {
+          clientDataJSON: client.toString("base64url"),
+          authenticatorData: data.toString("base64url"),
+          userHandle: options.user.id,
+          signature: sign("sha256", Buffer.concat([data, createHash("sha256").update(client).digest()]), platform.privateKey).toString("base64url"),
+        },
+      }) },
+    };
+  }
+  const withoutVerification = await attempt(0x01, 1);
+  assert.equal((await post("/passkeys/verify", withoutVerification.form, withoutVerification.cookie)).status, 401);
+  const { form, cookie } = await attempt(0x05, 1);
+  assert.equal((await post("/passkeys/verify", form)).status, 401);
+  const signed = await post("/passkeys/verify", form, cookie);
+  assert.equal(signed.status, 200);
+  assert.deepEqual(await signed.json(), { returnTo: req.path });
+  assert.match(signed.headers.get("Set-Cookie"), /Max-Age=604800$/);
+  assert.equal((await post("/passkeys/verify", form, cookie)).status, 401);
+
+  const signedCookie = { Cookie: signed.headers.get("Set-Cookie").split(";")[0] };
+  const authorize = (await remembered(req, signedCookie)).get("code");
+  const tokens = await post("/token", redemption(req, authorize), {
+    Authorization: basic("site", rpSecret),
+  });
+  assert.equal(tokens.status, 200);
+  const { id_token: passkeyIdToken } = await tokens.json();
+  const signingKeys = createLocalJWKSet(await (await get("/jwks")).json());
+  const identity = async (token) => (await jwtVerify(token, signingKeys, { issuer, audience: "site" })).payload;
+  const profile = await identity(passkeyIdToken);
+  assert.equal(profile.sub, (await identity(originalIdToken)).sub);
+  assert.equal(profile.email, email);
+  assert.equal(profile.nonce, req.params.get("nonce"));
 });

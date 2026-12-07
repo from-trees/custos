@@ -1,11 +1,12 @@
 # Custos
 
-Custos is the From Trees identity and OAuth provider. People sign in with an emailed six-digit code. A web app can use OpenID Connect to identify a person. An MCP client can ask that person to authorize a connection to one registered resource. Custos runs as a Cloudflare Worker with SQLite-backed Durable Object storage and requires no Cloudflare Access headers or cookies.
+Custos is the From Trees identity and OAuth provider. People sign in with a passkey or an emailed six-digit code. A web app can use OpenID Connect to identify a person. An MCP client can ask that person to authorize a connection to one registered resource. Custos runs as a Cloudflare Worker with SQLite-backed Durable Object storage and requires no Cloudflare Access headers or cookies.
 
 ## Sign in and manage connections
 
 1. Open Custos directly or choose sign-in in a registered app.
-2. Enter your email address and the code from the email. The code lasts ten minutes and allows five attempts. You can request another after one minute.
+2. Custos tries a passkey first. Use your device unlock or security key to sign in without entering your email. If passkey sign-in is unavailable or cancelled, enter your email address and use the six-digit code. The code lasts ten minutes, allows five attempts and can be requested again after one minute.
+   To enroll a passkey, select **Set up a passkey after signing in** on the email-code screen. After Custos verifies the code, complete the device prompt or choose **Continue without a passkey**.
 3. For an app or agent, review its name, requested access and resource, then choose **Allow** or **Deny**. Custos remembers approval across sign-ins for that account, app and resource. It asks again when the app requests additional permissions, explicitly requests consent, or you have revoked its access.
 4. Open the issuer's home page to review and revoke connections or sign out. Signing out ends the current browser session. Revoking a connection forgets its approval and invalidates its outstanding codes, access tokens and refresh tokens.
 
@@ -51,7 +52,7 @@ Use a dedicated HTTPS origin with no path or trailing slash. The Wrangler config
 | `REGISTRY`     | JSON object containing registered clients and resources. Keep the real registry in deployment configuration |
 | `POLICY_*`     | Private service binding for each registered resource's delegation policy                                    |
 
-For identity-only operation, the resource list may be empty. For a local interactive session, set the variables in an ignored `.dev.vars`, set `ISSUER=https://localhost:8787`, run a local Credentials Worker with a test credential and verified sender, and run `npx wrangler dev --local --local-protocol https --port 8787`. Trust the local development certificate in the browser. The normal sign-in path always delivers the code via email. The test suite intercepts mail outside the Worker.
+For identity-only operation, the resource list may be empty. For a local interactive session, set the variables in an ignored `.dev.vars`, set `ISSUER=https://localhost:8787`, run a local Credentials Worker with a test credential and verified sender, and run `npx wrangler dev --local --local-protocol https --port 8787`. Trust the local development certificate in the browser. The email fallback delivers the code via email. The test suite intercepts mail outside the Worker.
 
 Here is a sample registry shape. Replace the hash placeholders with base64url-encoded SHA-256 digests of independent, randomly generated 32-byte secrets. Hash the exact secret string that the caller uses for HTTP Basic authentication. Omit `secretHash` on a public OAuth client.
 

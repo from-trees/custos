@@ -38,12 +38,29 @@ export const redirect = (url, headers = {}) =>
     status: 303,
     headers: { Location: String(url), ...headers },
   });
+export function loginReturn(to, issuer) {
+  let url;
+  try {
+    url = new URL(to, issuer);
+  } catch {
+    reject("invalid_request");
+  }
+  if (
+    url.origin !== issuer || url.href !== issuer + to ||
+    (to !== "/" && url.pathname !== "/authorize") || url.hash
+  ) reject("invalid_request");
+  return to;
+}
+
 export function secured(response) {
   const headers = new Headers(response.headers);
+  const passkeyScript = headers.has("X-Custos-Passkey-Script");
+  headers.delete("X-Custos-Passkey-Script");
   headers.set("Cache-Control", "no-store");
   headers.set(
     "Content-Security-Policy",
-    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'",
+    "default-src 'none'; style-src 'unsafe-inline'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'" +
+      (passkeyScript ? "; script-src 'self'; connect-src 'self'" : ""),
   );
   headers.set("Referrer-Policy", "same-origin");
   headers.set("X-Content-Type-Options", "nosniff");
@@ -110,8 +127,9 @@ export function page(title, body, status = 200) {
 <title>${escape(title)} · Custos</title><style>
 :root{font:17px/1.55 system-ui,sans-serif;color:#17372e;background:#f5f5ef}main{max-width:31rem;margin:9vh auto;padding:1.5rem}
 header{font-weight:650;letter-spacing:.04em}h1{font:2.3rem/1.1 Georgia,serif;margin:2rem 0 1rem}
-input:not([type=hidden]),button{box-sizing:border-box;font:inherit;padding:.65rem .9rem;border:1px solid #527268;border-radius:.3rem}
-input:not([type=hidden]){display:block;width:100%;margin:.35rem 0 1rem}button{background:#174c3d;color:white;cursor:pointer;margin:.3rem .5rem .3rem 0}
+input:not([type=hidden],[type=checkbox]),button{box-sizing:border-box;font:inherit;padding:.65rem .9rem;border:1px solid #527268;border-radius:.3rem}
+input:not([type=hidden],[type=checkbox]){display:block;width:100%;margin:.35rem 0 1rem}button{background:#174c3d;color:white;cursor:pointer;margin:.3rem .5rem .3rem 0}
+#passkey-enrollment a{display:block;margin-top:.5rem}.passkey-choice{padding:.75rem 0;margin:.5rem 0;border-top:1px solid #b6c3b9}.passkey-choice p{margin:.2rem 0 .55rem}
 .secondary{background:transparent;color:#174c3d}li,p{overflow-wrap:anywhere}section{border-top:1px solid #b6c3b9;padding:1rem 0}
 </style><main><header>From Trees · Custos</header><h1>${escape(title)}</h1>${body}</main></html>`,
     { status, headers: { "Content-Type": "text/html; charset=utf-8" } },
