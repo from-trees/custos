@@ -12,10 +12,11 @@ import {
   sessionKey,
   setCookie,
 } from "./http.js";
-import { account, currentSession, start, verify } from "./login.js";
+import { account, currentSession, loginForm, start, verify } from "./login.js";
 import { handlePasskey, passkeyRoutes } from "./passkeys.js";
 import { passkeyScript } from "./passkeys-browser.js";
 import { metadata, signing } from "./oidc.js";
+import { profile, profileActions, updateBackup } from "./profile.js";
 import { registry } from "./registry.js";
 import { cleanup, initialize } from "./storage.js";
 import { exchange, introspect, revoke, userinfo } from "./tokens.js";
@@ -33,6 +34,7 @@ const publicApi = new Set([
 ]);
 const browserActions = new Set([
   ...passkeyRoutes,
+  ...profileActions,
   "/login/start",
   "/login/verify",
   "/logout",
@@ -59,7 +61,7 @@ export class Identity extends DurableObject {
   async alarm() {
     cleanup(this.sql, now());
     if (
-      ["limits", "challenges", "sessions", "grants", "passkey_logins", "passkey_enrollments"].some((table) =>
+      ["limits", "challenges", "sessions", "grants", "passkey_logins", "passkey_enrollments", "backup_email_checks"].some((table) =>
         this.row(`SELECT 1 FROM ${table} LIMIT 1`),
       )
     )
@@ -103,6 +105,12 @@ export class Identity extends DurableObject {
       if (p === "/userinfo") return userinfo(this, request, env, reg);
       if (p === "/")
         return account(this, await currentSession(this, request), reg);
+      if (p === "/profile") {
+        const session = await currentSession(this, request);
+        return session && u.searchParams.get("sign_in") !== "1"
+          ? profile(this, session)
+          : loginForm("/profile", "", 200, session?.email);
+      }
       if (p === "/authorize")
         return authorize(this, request, env, reg, u.search.slice(1));
     }
@@ -117,6 +125,11 @@ export class Identity extends DurableObject {
         return start(this, env, request, form, reg);
       }
       if (p === "/login/verify") return verify(this, env, form, reg);
+      if (profileActions.includes(p)) {
+        const session = await currentSession(this, request);
+        if (session && p === "/profile/backup/start") await this.scheduleCleanup();
+        return updateBackup(this, env, session, p, form);
+      }
       if (p === "/authorize")
         return authorize(this, request, env, reg, form.request, form);
       if (p === "/token") return exchange(this, request, env, reg, form);

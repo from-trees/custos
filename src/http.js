@@ -47,7 +47,7 @@ export function loginReturn(to, issuer) {
   }
   if (
     url.origin !== issuer || url.href !== issuer + to ||
-    (to !== "/" && url.pathname !== "/authorize") || url.hash
+    (to !== "/" && to !== "/profile" && url.pathname !== "/authorize") || url.hash
   ) reject("invalid_request");
   return to;
 }

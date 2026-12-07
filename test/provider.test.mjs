@@ -839,3 +839,81 @@ test("enrolled passkeys sign in without email and resume the original OAuth requ
   assert.equal(profile.email, email);
   assert.equal(profile.nonce, req.params.get("nonce"));
 });
+
+test("profile verifies a backup email and delivers fallback sign-in for the same account", async () => {
+  const primary = "profile-primary@example.test";
+  const backup = "profile-backup@example.test";
+  const owner = await login(primary, "/profile");
+  const otherAccount = await login("profile-other@example.test");
+  const accountBefore = await (await get("/", owner)).text();
+  const sub = /Account ID <code>([^<]+)/.exec(accountBefore)?.[1];
+  assert.ok(sub);
+  assert.match(accountBefore, /href="\/profile">Profile/);
+  assert.match(await (await get("/profile", owner)).text(), /No backup email set/);
+  assert.equal((await post("/profile/backup/start", { email: backup })).status, 401);
+  assert.equal((await post("/profile/backup/start", { email: backup }, {
+    ...owner, Origin: "https://another.example",
+  })).status, 403);
+  assert.equal((await post("/profile/backup/start", { email: primary }, owner)).status, 400);
+  assert.equal((await post("/profile/backup/start", { email: backup }, {
+    ...owner, "X-Fixture-Offset": "901",
+  })).status, 403);
+  assert.match(await (await get("/profile?sign_in=1", owner)).text(), /name="return_to" value="\/profile"/);
+
+  const pending = await post("/profile/backup/start", { email: backup.toUpperCase() }, owner);
+  assert.equal(pending.status, 200);
+  const challenge = field(await pending.text(), "challenge");
+  assert.ok(challenge);
+  const code = mailbox.get(backup);
+  assert.ok(code);
+  assert.equal((await post("/profile/backup/verify", { challenge, code }, otherAccount)).status, 401);
+  const ignored = await post("/login/start", { email: primary, delivery: "backup" }, {
+    "X-Fixture-Offset": "61",
+  });
+  assert.equal(ignored.status, 200);
+  const ignoredHtml = await ignored.text();
+  assert.ok(!ignoredHtml.includes(backup));
+  assert.equal(mailbox.get(backup), code);
+  assert.equal((await post("/login/verify", {
+    challenge: field(ignoredHtml, "challenge"), code,
+  }, { "X-Fixture-Offset": "61" })).status, 401);
+
+  const wrong = code === "000000" ? "000001" : "000000";
+  assert.equal((await post("/profile/backup/verify", { challenge, code: wrong }, owner)).status, 401);
+  const verified = await post("/profile/backup/verify", { challenge, code }, owner);
+  assert.equal(verified.status, 303);
+  assert.equal(verified.headers.get("location"), "/profile");
+  assert.equal((await post("/profile/backup/verify", { challenge, code }, owner)).status, 401);
+  assert.match(await (await get("/profile", owner)).text(), /profile-backup@example\.test/);
+
+  const requestBackup = (offset) => post("/login/start", {
+    email: primary, delivery: "backup", return_to: "/profile",
+  }, { "X-Fixture-Offset": String(offset) });
+  const primaryCode = mailbox.get(primary);
+  mailbox.delete(backup);
+  const requested = await requestBackup(122);
+  assert.equal(requested.status, 200);
+  const html = await requested.text();
+  assert.ok(!html.includes(backup));
+  assert.equal(mailbox.get(primary), primaryCode);
+  assert.match(mailbox.get(backup), /^\d{6}$/);
+  const fallback = { challenge: field(html, "challenge"), code: mailbox.get(backup) };
+  const session = await post("/login/verify", fallback, { "X-Fixture-Offset": "122" });
+  assert.equal(session.status, 303);
+  assert.equal(session.headers.get("location"), "/profile");
+  const signedIn = { Cookie: session.headers.get("Set-Cookie").split(";")[0] };
+  const accountAfter = await (await get("/", signedIn)).text();
+  assert.ok(accountAfter.includes(primary));
+  assert.ok(accountAfter.includes(sub));
+  assert.ok(!accountAfter.includes(backup));
+
+  const outstanding = await requestBackup(183);
+  const invalidated = {
+    challenge: field(await outstanding.text(), "challenge"), code: mailbox.get(backup),
+  };
+  assert.equal((await post("/profile/backup/remove", {}, owner)).status, 303);
+  assert.equal((await post("/login/verify", invalidated, {
+    "X-Fixture-Offset": "183",
+  })).status, 401);
+  assert.match(await (await get("/profile", owner)).text(), /No backup email set/);
+});
