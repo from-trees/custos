@@ -31,7 +31,7 @@ export function reserveEnrollment(store, session, time) {
   return challenge;
 }
 
-export async function enrollmentPage(store, env, { sub, email, returnTo, challenge }) {
+export async function enrollmentPage(store, env, { sub, email, returnTo, challenge, continueLabel = "Continue without a passkey" }) {
   const credentials = store.sql.exec("SELECT id FROM passkeys WHERE sub=?", sub).toArray();
   if (credentials.length >= keyLimit) return null;
   const options = await generateRegistrationOptions({
@@ -51,7 +51,7 @@ export async function enrollmentPage(store, env, { sub, email, returnTo, challen
     <p>Use your device unlock to create a passkey for Custos.</p>
     <p role="status" data-passkey-status></p>
     <button type="button" data-passkey-create>Create passkey</button>
-    <a href="${escape(returnTo)}" data-passkey-continue>Continue without a passkey</a>
+    <a href="${escape(returnTo)}" data-passkey-continue>${escape(continueLabel)}</a>
     </section><script src="/passkeys.js" defer></script>`));
 }
 

@@ -1,3 +1,4 @@
+import { setupPath, setupRequired } from "./provisioning.js";
 import {
   GRANT_SECONDS,
   digest,
@@ -80,6 +81,8 @@ export async function authorize(store, request, env, reg, raw, decision) {
     if (error instanceof Problem) return reply({ error: error.message });
     throw error;
   }
+  if (session && setupRequired(store, session.sub))
+    return params.prompt === "none" ? reply({ error: "interaction_required" }) : redirect(setupPath);
   const returnTo = "/authorize?" + raw;
   const fresh =
     !decision &&

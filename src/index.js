@@ -1,4 +1,4 @@
-import { DurableObject } from "cloudflare:workers";
+import { DurableObject, WorkerEntrypoint } from "cloudflare:workers";
 import { authorize } from "./authorize.js";
 import {
   DAY,
@@ -17,6 +17,7 @@ import { handlePasskey, passkeyRoutes } from "./passkeys.js";
 import { passkeyScript } from "./passkeys-browser.js";
 import { metadata, signing } from "./oidc.js";
 import { profile, profileActions, updateBackup } from "./profile.js";
+import { acceptInvitation, manageInvitation, setupAccount, setupPath } from "./provisioning.js";
 import { registry } from "./registry.js";
 import { cleanup, initialize } from "./storage.js";
 import { exchange, introspect, revoke, userinfo } from "./tokens.js";
@@ -39,6 +40,7 @@ const browserActions = new Set([
   "/login/verify",
   "/logout",
   "/connections/revoke",
+  "/setup",
   "/authorize",
 ]);
 
@@ -86,7 +88,12 @@ export class Identity extends DurableObject {
       p = u.pathname,
       env = this.env,
       reg = registry(env);
+    if (u.origin === "https://custos.internal" && p === "/invitations")
+      return manageInvitation(this, request, env);
     if (request.method === "GET") {
+      if (p === "/setup") return acceptInvitation(this, u.searchParams.get("invite"));
+      if (p === setupPath)
+        return (await setupAccount(this, env, await currentSession(this, request))) ?? loginForm(setupPath);
       if (p === "/ready") {
         try {
           const response = await env.SIGN_IN_MAIL.fetch(
@@ -120,6 +127,10 @@ export class Identity extends DurableObject {
       if (p === "/userinfo") return userinfo(this, request, env, reg);
       if (passkeyRoutes.has(p)) return handlePasskey(this, env, request, p);
       const form = await readForm(request);
+      if (p === "/setup") {
+        await this.scheduleCleanup();
+        return acceptInvitation(this, form.invite, true, request);
+      }
       if (p === "/login/start") {
         await this.scheduleCleanup();
         return start(this, env, request, form, reg);
@@ -170,6 +181,16 @@ export class Identity extends DurableObject {
       }
     }
     return json({ error: "not_found" }, 404);
+  }
+}
+
+export class Provisioning extends WorkerEntrypoint {
+  async fetch(request) {
+    const url = new URL(request.url);
+    if (url.origin !== "https://custos.internal" || url.pathname !== "/invitations")
+      return json({ error: "not_found" }, 404);
+    const response = await this.env.IDENTITY.getByName("provider").fetch(request);
+    return secured(response);
   }
 }
 
