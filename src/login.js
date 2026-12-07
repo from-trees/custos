@@ -11,6 +11,7 @@ import {
   secret,
 } from "./http.js";
 
+import { sendCode } from "./mail.js";
 import { enrollmentPage, passkeyLogin, passkeyPage, reserveEnrollment } from "./passkeys.js";
 import { recordSession, sessionHeaders, signedIn } from "./sessions.js";
 import { limited } from "./storage.js";
@@ -28,12 +29,15 @@ export function loginForm(returnTo = "/", message = "", status = 200, hint = "")
     ${message ? "<p role=alert>" + escape(message) + "</p>" : ""}
     <form method="post" action="/login/start">${hidden("return_to", returnTo)}
     <label>Email address<input name="email" type="email" autocomplete="email" value="${escape(email)}" required></label>
+    <label><input type="checkbox" name="delivery" value="backup" aria-describedby="backup-help"> Send the code to my backup email</label>
+    <small id="backup-help">Enter your primary email address to use your backup.</small>
     <button>Send code</button></form></div>`,
     status,
   );
   return first ? passkeyPage(response) : response;
 }
 function verifyForm(reg, key, message = "", status = 200, returnTo = "/", enroll = false) {
+  const retry = returnTo === "/profile" ? "/profile?sign_in=1" : returnTo;
   const response = page(
     "Check your email",
     `<p>Enter the six-digit code within 10 minutes.</p>
@@ -43,7 +47,7 @@ function verifyForm(reg, key, message = "", status = 200, returnTo = "/", enroll
     <div class="passkey-choice"><strong>Sign in faster with a passkey</strong>
     <p>Next time, use your device unlock or security key to sign in.</p>
     <label><input type="checkbox" name="enroll_passkey" value="yes"${enroll ? " checked" : ""}> Set up a passkey after signing in</label></div>
-    <button>Sign in</button></form><a href="${escape(returnTo)}">Request another code</a>`,
+    <button>Sign in</button></form><a href="${escape(retry)}">Request another code</a>`,
     status,
   );
   // A remembered approval can redirect straight from code verification to the app.
@@ -73,32 +77,27 @@ export async function start(store, env, request, form, reg) {
     limited(store, emailKey, 1, 60, time)
   )
     return loginForm(to, "Please wait before requesting another code.", 429);
-  store.sql.exec(
-    "INSERT OR REPLACE INTO challenges(key,email,proof,return_to,issued,expires) VALUES(?,?,?,?,?,?)",
-    key,
-    email,
-    proof,
-    to,
-    time,
-    time + 600,
-  );
-  let delivered = false;
-  try {
-    const response = await env.SIGN_IN_MAIL.fetch(
-      "https://mail.internal/codes",
-      {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ to: email, code, requestId: key }),
-        signal: AbortSignal.timeout(12000),
-      },
+  const useBackup = form.delivery === "backup";
+  const backup = useBackup && store.row(`SELECT b.sub,b.email FROM backup_emails b
+    JOIN users u ON u.sub=b.sub WHERE u.email=? AND b.email<>u.email`, email);
+  if (useBackup && !backup) return verifyForm(reg, challenge, "", 200, to);
+  if (backup && limited(store, await digest("backup-delivery:" + backup.email), 3, 600, time))
+    return verifyForm(reg, challenge, "", 200, to);
+  const recorded = store.transaction(() => {
+    if (backup && !store.row(`SELECT 1 FROM backup_emails b JOIN users u ON u.sub=b.sub
+      WHERE b.sub=? AND b.email=? AND u.email=?`, backup.sub, backup.email, email)) return false;
+    store.sql.exec(
+      "INSERT OR REPLACE INTO challenges(key,email,proof,return_to,issued,expires) VALUES(?,?,?,?,?,?)",
+      key, email, proof, to, time, time + 600,
     );
-    delivered = response.status === 204;
-  } catch {
-    /* return a retryable message without logging email or provider details */
-  }
-  if (!delivered) {
+    if (backup)
+      store.sql.exec("INSERT INTO backup_signins(key,sub,email) VALUES (?,?,?)", key, backup.sub, backup.email);
+    return true;
+  });
+  if (!recorded) return verifyForm(reg, challenge, "", 200, to);
+  if (!(await sendCode(env, backup ? backup.email : email, code, key))) {
     store.sql.exec("DELETE FROM challenges WHERE key=?", key);
+    if (useBackup) return verifyForm(reg, challenge, "", 200, to);
     return loginForm(
       to,
       "Email delivery is unavailable. Try again in a minute.",
@@ -128,19 +127,24 @@ export async function verify(store, env, form, reg) {
       time,
     );
     if (!row || row.proof !== proof) return null;
+    const backup = store.row("SELECT sub,email FROM backup_signins WHERE key=?", key);
     store.sql.exec("DELETE FROM challenges WHERE key=?", key);
-    mergeVerifiedEmail(store, env.EMAIL_MERGE, row.email);
-    const linked = store.row("SELECT sub FROM login_aliases WHERE email=?", row.email);
-    if (!linked) {
+    if (!backup) mergeVerifiedEmail(store, env.EMAIL_MERGE, row.email);
+    const linked = !backup && store.row("SELECT sub FROM login_aliases WHERE email=?", row.email);
+    if (!backup && !linked) {
       store.sql.exec(
         "INSERT INTO users(sub,email) VALUES (?,?) ON CONFLICT(email) DO NOTHING",
         crypto.randomUUID(),
         row.email,
       );
     }
-    const user = linked
-      ? store.row("SELECT sub,email FROM users WHERE sub=?", linked.sub)
-      : store.row("SELECT sub,email FROM users WHERE email=?", row.email);
+    const user = backup
+      ? store.row(`SELECT u.sub,u.email FROM users u JOIN backup_emails b ON b.sub=u.sub
+          WHERE u.sub=? AND u.email=? AND b.email=?`, backup.sub, row.email, backup.email)
+      : linked
+        ? store.row("SELECT sub,email FROM users WHERE sub=?", linked.sub)
+        : store.row("SELECT sub,email FROM users WHERE email=?", row.email);
+    if (!user) return null;
     recordSession(store, session, user.sub, time, row.return_to);
     const challenge = enrolled ? reserveEnrollment(store, session, time) : null;
     return { ...user, returnTo: row.return_to, challenge };
@@ -193,7 +197,7 @@ export function account(store, session, reg) {
   const otherAddresses = aliases.length ? `<p>Other sign-in addresses: ${aliases.map(row => escape(row.email)).join(", ")}</p>` : "";
   return page(
     "Your account",
-    `<p>Signed in as ${escape(session.email)}</p>${otherAddresses}<p>Account ID <code>${escape(session.sub)}</code></p><h2>Connections</h2>${rows || "<p>No active connections.</p>"}
+    `<p>Signed in as ${escape(session.email)}</p>${otherAddresses}<p>Account ID <code>${escape(session.sub)}</code></p><p><a href="/profile">Profile</a></p><h2>Connections</h2>${rows || "<p>No active connections.</p>"}
     <form method="post" action="/logout"><button>Sign out</button></form>`,
   );
 }

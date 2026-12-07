@@ -4,6 +4,17 @@ export function initialize(sql) {
     CREATE TABLE IF NOT EXISTS login_aliases (email TEXT PRIMARY KEY, sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS challenges (key TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, proof TEXT NOT NULL,
       return_to TEXT NOT NULL, issued INTEGER NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);
+    CREATE TABLE IF NOT EXISTS backup_emails (
+      sub TEXT PRIMARY KEY REFERENCES users(sub) ON DELETE CASCADE, email TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS backup_email_checks (
+      key TEXT PRIMARY KEY, sub TEXT NOT NULL UNIQUE REFERENCES users(sub) ON DELETE CASCADE,
+      session TEXT NOT NULL, email TEXT NOT NULL, proof TEXT NOT NULL, expires INTEGER NOT NULL,
+      attempts INTEGER NOT NULL DEFAULT 0);
+    -- Keep the backup marker until its challenge is consumed, even if the account is removed.
+    CREATE TABLE IF NOT EXISTS backup_signins (
+      key TEXT PRIMARY KEY REFERENCES challenges(key) ON DELETE CASCADE,
+      sub TEXT NOT NULL, email TEXT NOT NULL);
+    CREATE INDEX IF NOT EXISTS backup_signins_subject ON backup_signins(sub);
     CREATE TABLE IF NOT EXISTS limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, sub TEXT NOT NULL, issued INTEGER NOT NULL, expires INTEGER NOT NULL, resume TEXT NOT NULL);
     CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,
@@ -41,6 +52,7 @@ export function cleanup(sql, time) {
   for (const table of [
     "limits",
     "challenges",
+    "backup_email_checks",
     "sessions",
     "consents",
     "passkey_enrollments",
