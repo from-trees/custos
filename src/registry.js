@@ -72,7 +72,10 @@ export function registry(env) {
       id: "email-explorer-web",
       name: "From Trees Webmail",
       identity: true,
-      redirectUris: ["https://ee.from-trees.com/api/v1/auth/custos/callback"],
+      redirectUris: [
+        "https://ee.from-trees.com/api/v1/auth/custos/callback",
+        "https://mail.from-trees.com/api/v1/auth/custos/callback",
+      ],
       resources: [],
     });
   }
