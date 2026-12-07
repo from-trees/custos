@@ -1,6 +1,9 @@
 export function initialize(sql) {
   sql.exec(`
     CREATE TABLE IF NOT EXISTS users (sub TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE);
+    CREATE TABLE IF NOT EXISTS provisioned_accounts (
+      email TEXT PRIMARY KEY, workspace_id TEXT NOT NULL, sub TEXT UNIQUE, enabled INTEGER NOT NULL,
+      invite_key TEXT UNIQUE, expires INTEGER, completed INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS login_aliases (email TEXT PRIMARY KEY, sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE);
     CREATE TABLE IF NOT EXISTS challenges (key TEXT PRIMARY KEY, email TEXT NOT NULL UNIQUE, proof TEXT NOT NULL,
       return_to TEXT NOT NULL, issued INTEGER NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);

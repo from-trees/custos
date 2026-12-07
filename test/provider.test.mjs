@@ -107,6 +107,7 @@ before(async () => {
       durableObjects: { IDENTITY: { className: "Identity", useSQLite: true } },
       bindings: {
         ISSUER: issuer,
+        PROVISIONING_EMAIL_DOMAIN: "example.test",
         RELEASE: { tag: "fixture-revision" },
         REGISTRY: JSON.stringify(registry),
         EMAIL_MERGE: JSON.stringify(merge),
@@ -916,4 +917,34 @@ test("profile verifies a backup email and delivers fallback sign-in for the same
     "X-Fixture-Offset": "183",
   })).status, 401);
   assert.match(await (await get("/profile", owner)).text(), /No backup email set/);
+});
+
+test("workspace invitations are private, single-use, and gate access until setup", async () => {
+  const mailboxName = "invited-staff@example.test";
+  const namespace = await runtime.getDurableObjectNamespace("IDENTITY");
+  const internal = async (workspace, method) => namespace.getByName("provider").fetch(
+    new Request("https://custos.internal/invitations?" + new URLSearchParams({
+      email: mailboxName, workspace,
+    }), { method }),
+  );
+  assert.equal((await post("/invitations", { email: mailboxName })).status, 404);
+  const started = await internal("ops-a", "POST");
+  assert.equal(started.status, 201);
+  const { link } = await started.json();
+  const invite = new URL(link).searchParams.get("invite");
+  assert.ok(invite);
+  assert.equal((await internal("ops-b", "POST")).status, 409);
+  assert.equal((await internal("ops-b", "DELETE")).status, 409);
+  assert.equal((await get("/setup?invite=" + invite)).status, 200);
+  const redeemed = await post("/setup", { invite });
+  assert.equal(redeemed.status, 303);
+  assert.equal(redeemed.headers.get("location"), "/setup/account");
+  assert.equal((await post("/setup", { invite })).status, 410);
+  assert.equal((await internal("ops-a", "DELETE")).status, 409);
+  const status = await (await internal("ops-a", "GET")).json();
+  assert.equal(status.state, "setup_required");
+  assert.match(status.subject, /^[a-f0-9-]{36}$/);
+  const cookie = { Cookie: redeemed.headers.get("Set-Cookie").split(";")[0] };
+  assert.equal((await get("/setup/account", cookie)).headers.get("Location"), "/profile");
+  assert.equal((await get(authorization(true).path, cookie)).headers.get("Location"), "/setup/account");
 });

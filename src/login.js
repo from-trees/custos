@@ -14,6 +14,7 @@ import {
 import { sendCode } from "./mail.js";
 import { enrollmentPage, passkeyLogin, passkeyPage, reserveEnrollment } from "./passkeys.js";
 import { recordSession, sessionHeaders, signedIn } from "./sessions.js";
+import { emailReserved, setupRequired, setupPath } from "./provisioning.js";
 import { limited } from "./storage.js";
 export { currentSession } from "./sessions.js";
 
@@ -129,6 +130,7 @@ export async function verify(store, env, form, reg) {
     if (!row || row.proof !== proof) return null;
     const backup = store.row("SELECT sub,email FROM backup_signins WHERE key=?", key);
     store.sql.exec("DELETE FROM challenges WHERE key=?", key);
+    if (!backup && emailReserved(store, row.email)) return null;
     if (!backup) mergeVerifiedEmail(store, env.EMAIL_MERGE, row.email);
     const linked = !backup && store.row("SELECT sub FROM login_aliases WHERE email=?", row.email);
     if (!backup && !linked) {
@@ -145,9 +147,10 @@ export async function verify(store, env, form, reg) {
         ? store.row("SELECT sub,email FROM users WHERE sub=?", linked.sub)
         : store.row("SELECT sub,email FROM users WHERE email=?", row.email);
     if (!user) return null;
-    recordSession(store, session, user.sub, time, row.return_to);
+    const returnTo = setupRequired(store, user.sub) ? setupPath : row.return_to;
+    recordSession(store, session, user.sub, time, returnTo);
     const challenge = enrolled ? reserveEnrollment(store, session, time) : null;
-    return { ...user, returnTo: row.return_to, challenge };
+    return { ...user, returnTo, challenge };
   });
   if (!verified)
     return verifyForm(

@@ -59,7 +59,7 @@ export async function updateBackup(store, env, session, path, form) {
       clearBackupSignIns(store, session.sub);
       return true;
     });
-    if (result === true) return redirect("/profile");
+    if (result === true) return redirect(session.resume === "/setup/account" ? session.resume : "/profile");
     return profile(store, session, {
       status: 401, message: "This code is incorrect, expired, or already used.",
       enrollment: result ? { email: result.email, challenge: form.challenge } : undefined,
