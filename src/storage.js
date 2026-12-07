@@ -6,6 +6,12 @@ export function initialize(sql) {
       return_to TEXT NOT NULL, issued INTEGER NOT NULL, expires INTEGER NOT NULL, attempts INTEGER NOT NULL DEFAULT 0);
     CREATE TABLE IF NOT EXISTS limits (key TEXT PRIMARY KEY, count INTEGER NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS sessions (key TEXT PRIMARY KEY, sub TEXT NOT NULL, issued INTEGER NOT NULL, expires INTEGER NOT NULL, resume TEXT NOT NULL);
+    CREATE TABLE IF NOT EXISTS passkeys (id TEXT PRIMARY KEY, sub TEXT NOT NULL REFERENCES users(sub) ON DELETE CASCADE,
+      public_key BLOB NOT NULL, counter INTEGER NOT NULL);
+    CREATE INDEX IF NOT EXISTS user_passkeys ON passkeys(sub);
+    CREATE TABLE IF NOT EXISTS passkey_enrollments (session TEXT PRIMARY KEY, challenge TEXT NOT NULL, expires INTEGER NOT NULL);
+    CREATE TABLE IF NOT EXISTS passkey_logins (key TEXT PRIMARY KEY, challenge TEXT NOT NULL,
+      return_to TEXT NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS consents (key TEXT PRIMARY KEY, session TEXT NOT NULL, request TEXT NOT NULL, expires INTEGER NOT NULL);
     CREATE TABLE IF NOT EXISTS grants (id TEXT PRIMARY KEY, sub TEXT NOT NULL, client TEXT NOT NULL, resource TEXT NOT NULL,
       scope TEXT NOT NULL, redirect TEXT NOT NULL, challenge TEXT NOT NULL, nonce TEXT NOT NULL, auth_time INTEGER NOT NULL,
@@ -37,10 +43,27 @@ export function cleanup(sql, time) {
     "challenges",
     "sessions",
     "consents",
+    "passkey_enrollments",
+    "passkey_logins",
     "tokens",
     "grants",
   ]) {
     sql.exec(`DELETE FROM ${table} WHERE expires <= ?`, time);
   }
   sql.exec("DELETE FROM grants WHERE used=0 AND code_expires <= ?", time);
+}
+
+export function limited(store, key, max, duration, time) {
+  return !store.row(
+    `INSERT INTO limits (key,count,expires) VALUES (?,1,?)
+    ON CONFLICT(key) DO UPDATE SET count=CASE WHEN expires<=? THEN 1 ELSE count+1 END,
+    expires=CASE WHEN expires<=? THEN excluded.expires ELSE expires END
+    WHERE expires<=? OR count<? RETURNING count`,
+    key,
+    time + duration,
+    time,
+    time,
+    time,
+    max,
+  );
 }

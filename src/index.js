@@ -13,6 +13,8 @@ import {
   setCookie,
 } from "./http.js";
 import { account, currentSession, start, verify } from "./login.js";
+import { handlePasskey, passkeyRoutes } from "./passkeys.js";
+import { passkeyScript } from "./passkeys-browser.js";
 import { metadata, signing } from "./oidc.js";
 import { registry } from "./registry.js";
 import { cleanup, initialize } from "./storage.js";
@@ -30,6 +32,7 @@ const publicApi = new Set([
   "/userinfo",
 ]);
 const browserActions = new Set([
+  ...passkeyRoutes,
   "/login/start",
   "/login/verify",
   "/logout",
@@ -49,10 +52,14 @@ export class Identity extends DurableObject {
   transaction(fn) {
     return this.ctx.storage.transactionSync(fn);
   }
+  async scheduleCleanup() {
+    if ((await this.ctx.storage.getAlarm()) === null)
+      await this.ctx.storage.setAlarm(Date.now() + DAY * 1000);
+  }
   async alarm() {
     cleanup(this.sql, now());
     if (
-      ["limits", "challenges", "sessions", "grants"].some((table) =>
+      ["limits", "challenges", "sessions", "grants", "passkey_logins", "passkey_enrollments"].some((table) =>
         this.row(`SELECT 1 FROM ${table} LIMIT 1`),
       )
     )
@@ -103,13 +110,13 @@ export class Identity extends DurableObject {
       if (browserActions.has(p) && request.headers.get("Origin") !== env.ISSUER)
         reject("invalid_request", 403);
       if (p === "/userinfo") return userinfo(this, request, env, reg);
+      if (passkeyRoutes.has(p)) return handlePasskey(this, env, request, p);
       const form = await readForm(request);
       if (p === "/login/start") {
-        if ((await this.ctx.storage.getAlarm()) === null)
-          await this.ctx.storage.setAlarm(Date.now() + DAY * 1000);
+        await this.scheduleCleanup();
         return start(this, env, request, form, reg);
       }
-      if (p === "/login/verify") return verify(this, form, reg, env.EMAIL_MERGE);
+      if (p === "/login/verify") return verify(this, env, form, reg);
       if (p === "/authorize")
         return authorize(this, request, env, reg, form.request, form);
       if (p === "/token") return exchange(this, request, env, reg, form);
@@ -160,6 +167,13 @@ export default {
       return secured(json({ error: "unknown_issuer" }, 404));
     if (url.search.length > 8192)
       return secured(json({ error: "invalid_request" }, 414));
+    if (request.method === "GET" && url.pathname === "/passkeys.js") {
+      const script = secured(new Response(passkeyScript, {
+        headers: { "Content-Type": "text/javascript; charset=utf-8" },
+      }));
+      script.headers.set("Cross-Origin-Resource-Policy", "same-origin");
+      return script;
+    }
     // Handle protocol errors inside the object before crossing the binding boundary.
     const response =
       request.method === "OPTIONS" && publicApi.has(url.pathname)

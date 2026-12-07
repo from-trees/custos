@@ -4,43 +4,45 @@ import {
   emailCode,
   escape,
   hidden,
+  loginReturn,
   now,
   page,
-  redirect,
   reject,
   secret,
-  SESSION_SECONDS,
-  sessionKey,
-  setCookie,
 } from "./http.js";
 
-export async function currentSession(store, request) {
-  return store.row(
-    "SELECT s.*,u.email FROM sessions s JOIN users u ON u.sub=s.sub WHERE s.key=? AND s.expires>?",
-    await sessionKey(request),
-    now(),
-  );
-}
+import { enrollmentPage, passkeyLogin, passkeyPage, reserveEnrollment } from "./passkeys.js";
+import { recordSession, sessionHeaders, signedIn } from "./sessions.js";
+import { limited } from "./storage.js";
+export { currentSession } from "./sessions.js";
+
 export function loginForm(returnTo = "/", message = "", status = 200, hint = "") {
   const normalized = hint.trim().toLowerCase();
   const email = validMailbox(normalized) ? normalized : "";
-  return page(
+  const first = !message;
+  const response = page(
     "Sign in",
-    `<p>Enter your email to receive a six-digit sign-in code.</p>
+    `${first ? passkeyLogin(returnTo) : ""}
+    <div id="email-login"${first ? " hidden" : ""}>
+    <p>Enter your email to receive a six-digit sign-in code.</p>
     ${message ? "<p role=alert>" + escape(message) + "</p>" : ""}
     <form method="post" action="/login/start">${hidden("return_to", returnTo)}
     <label>Email address<input name="email" type="email" autocomplete="email" value="${escape(email)}" required></label>
-    <button>Send code</button></form>`,
+    <button>Send code</button></form></div>`,
     status,
   );
+  return first ? passkeyPage(response) : response;
 }
-function verifyForm(reg, key, message = "", status = 200, returnTo = "/") {
+function verifyForm(reg, key, message = "", status = 200, returnTo = "/", enroll = false) {
   const response = page(
     "Check your email",
     `<p>Enter the six-digit code within 10 minutes.</p>
     ${message ? "<p role=alert>" + escape(message) + "</p>" : ""}
     <form method="post" action="/login/verify">${hidden("challenge", key)}
     <label>Sign-in code<input name="code" type="text" inputmode="numeric" autocomplete="one-time-code" pattern="[0-9]{6}" maxlength="6" required></label>
+    <div class="passkey-choice"><strong>Sign in faster with a passkey</strong>
+    <p>Next time, use your device unlock or security key to sign in.</p>
+    <label><input type="checkbox" name="enroll_passkey" value="yes"${enroll ? " checked" : ""}> Set up a passkey after signing in</label></div>
     <button>Sign in</button></form><a href="${escape(returnTo)}">Request another code</a>`,
     status,
   );
@@ -51,32 +53,9 @@ function verifyForm(reg, key, message = "", status = 200, returnTo = "/") {
     response.headers.set("X-Consent-Redirect-Origin", new URL(callback).origin);
   return response;
 }
-function limited(store, key, max, duration, time) {
-  return !store.row(
-    `INSERT INTO limits (key,count,expires) VALUES (?,1,?)
-    ON CONFLICT(key) DO UPDATE SET count=CASE WHEN expires<=? THEN 1 ELSE count+1 END,
-    expires=CASE WHEN expires<=? THEN excluded.expires ELSE expires END
-    WHERE expires<=? OR count<? RETURNING count`,
-    key,
-    time + duration,
-    time,
-    time,
-    time,
-    max,
-  );
-}
 export async function start(store, env, request, form, reg) {
   const email = (form.email || "").trim().toLowerCase();
-  const to = form.return_to ?? "/";
-  // Only a same-origin authorization request may be resumed after verification.
-  const u = new URL(to, env.ISSUER);
-  if (
-    u.origin !== env.ISSUER ||
-    u.href !== env.ISSUER + to ||
-    (to !== "/" && u.pathname !== "/authorize") ||
-    u.hash
-  )
-    reject("invalid_request");
+  const to = loginReturn(form.return_to ?? "/", env.ISSUER);
   if (!validMailbox(email))
     return loginForm(to, "Enter a valid email address.", 400);
   if (!env.SIGN_IN_MAIL) reject("temporarily_unavailable", 503);
@@ -128,7 +107,7 @@ export async function start(store, env, request, form, reg) {
   }
   return verifyForm(reg, challenge, "", 200, to);
 }
-export async function verify(store, form, reg, emailMerge) {
+export async function verify(store, env, form, reg) {
   if (
     !/^[\w-]{43}$/.test(form.challenge ?? "") ||
     !/^\d{6}$/.test(form.code ?? "")
@@ -141,7 +120,8 @@ export async function verify(store, form, reg, emailMerge) {
     digest(token),
   ]);
   const time = now();
-  const to = store.transaction(() => {
+  const enrolled = form.enroll_passkey === "yes";
+  const verified = store.transaction(() => {
     const row = store.row(
       `UPDATE challenges SET attempts=attempts+1 WHERE key=? AND expires>? AND attempts<5 RETURNING *`,
       key,
@@ -149,7 +129,7 @@ export async function verify(store, form, reg, emailMerge) {
     );
     if (!row || row.proof !== proof) return null;
     store.sql.exec("DELETE FROM challenges WHERE key=?", key);
-    mergeVerifiedEmail(store, emailMerge, row.email);
+    mergeVerifiedEmail(store, env.EMAIL_MERGE, row.email);
     const linked = store.row("SELECT sub FROM login_aliases WHERE email=?", row.email);
     if (!linked) {
       store.sql.exec(
@@ -158,14 +138,14 @@ export async function verify(store, form, reg, emailMerge) {
         row.email,
       );
     }
-    const sub = linked?.sub ?? store.row("SELECT sub FROM users WHERE email=?", row.email).sub;
-    store.sql.exec(
-      "INSERT INTO sessions(key,sub,issued,expires,resume) VALUES (?,?,?,?,?)",
-      session, sub, time, time + SESSION_SECONDS, row.return_to,
-    );
-    return row.return_to;
+    const user = linked
+      ? store.row("SELECT sub,email FROM users WHERE sub=?", linked.sub)
+      : store.row("SELECT sub,email FROM users WHERE email=?", row.email);
+    recordSession(store, session, user.sub, time, row.return_to);
+    const challenge = enrolled ? reserveEnrollment(store, session, time) : null;
+    return { ...user, returnTo: row.return_to, challenge };
   });
-  if (!to)
+  if (!verified)
     return verifyForm(
       reg,
       form.challenge,
@@ -173,8 +153,23 @@ export async function verify(store, form, reg, emailMerge) {
       401,
       store.row("SELECT return_to FROM challenges WHERE key=?", key)
         ?.return_to || "/",
+      enrolled,
     );
-  return redirect(to, { "Set-Cookie": setCookie(token, SESSION_SECONDS) });
+  if (verified.challenge) {
+    // Email verification already succeeded. An unavailable passkey provider must
+    // leave the seven-day session and authorization request usable.
+    let enrollment;
+    try {
+      enrollment = await enrollmentPage(store, env, verified);
+    } catch {
+      /* Resume sign-in with the verified email session. */
+    }
+    if (enrollment) {
+      enrollment.headers.set("Set-Cookie", sessionHeaders(token)["Set-Cookie"]);
+      return enrollment;
+    }
+  }
+  return signedIn(verified.returnTo, token);
 }
 export function account(store, session, reg) {
   if (!session) return loginForm();
